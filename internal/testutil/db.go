@@ -1,0 +1,156 @@
+// Package testutil provides test-only fixtures backed by a real Postgres.
+package testutil
+
+import (
+	"context"
+	"crypto/sha256"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"sandbox-runner/db"
+	"sandbox-runner/internal/store"
+)
+
+// defaultDSN matches docker-compose.yml so `go test ./...` works directly after
+// `docker compose up -d postgres`. TEST_DATABASE_URL overrides it.
+const defaultDSN = "postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable"
+
+var (
+	migrateOnce sync.Once
+	migrateErr  error
+
+	adminOnce sync.Once
+	adminPool *pgxpool.Pool
+	adminErr  error
+)
+
+// NewDB returns a Store against the test database, applying migrations once per
+// process. It skips the test when the database is unreachable.
+func NewDB(t *testing.T) *store.Store {
+	t.Helper()
+	dsn := dsn()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	probe, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Skipf("test database unavailable (%v); start it with `docker compose up -d postgres`", err)
+	}
+	_ = probe.Close(ctx)
+
+	migrateOnce.Do(func() { migrateErr = migrate(dsn) })
+	if migrateErr != nil {
+		t.Fatalf("migrate test database: %v", migrateErr)
+	}
+
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if err := st.Ping(ctx); err != nil {
+		st.Close()
+		t.Fatalf("ping store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	return st
+}
+
+// SeedTenant inserts a fresh tenant and removes it after the test so repeated
+// runs never collide on idempotency keys.
+func SeedTenant(t *testing.T) string {
+	t.Helper()
+	pool := admin(t)
+	var id string
+	err := pool.QueryRow(context.Background(), `
+		insert into tenants (name) values ('test-' || gen_random_uuid()::text)
+		returning id::text`).Scan(&id)
+	if err != nil {
+		t.Fatalf("seed tenant: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(),
+			`delete from tenants where id = $1::uuid`, id); err != nil {
+			t.Errorf("cleanup tenant %s: %v", id, err)
+		}
+	})
+	return id
+}
+
+// SeedAPIKey registers rawKey as an active key for tenantID.
+func SeedAPIKey(t *testing.T, tenantID, rawKey string) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(rawKey))
+	if _, err := admin(t).Exec(context.Background(), `
+		insert into api_keys (key_hash, tenant_id, label)
+		values ($1, $2::uuid, 'test')`, sum[:], tenantID); err != nil {
+		t.Fatalf("seed api key: %v", err)
+	}
+}
+
+// RevokeAPIKey revokes rawKey, as a tenant admin would.
+func RevokeAPIKey(t *testing.T, rawKey string) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(rawKey))
+	tag, err := admin(t).Exec(context.Background(),
+		`update api_keys set revoked_at = now() where key_hash = $1`, sum[:])
+	if err != nil {
+		t.Fatalf("revoke api key: %v", err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("revoke api key: %d rows affected, want 1", tag.RowsAffected())
+	}
+}
+
+// ForceExpire moves a leased job's lease into the past for reclaim tests.
+func ForceExpire(t *testing.T, jobID string) {
+	t.Helper()
+	tag, err := admin(t).Exec(context.Background(), `
+		update jobs set lease_expires_at = now() - interval '1 second'
+		where id = $1::uuid`, jobID)
+	if err != nil {
+		t.Fatalf("force expire job: %v", err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("force expire job %s: %d rows affected, want 1", jobID, tag.RowsAffected())
+	}
+}
+
+func dsn() string {
+	if value := os.Getenv("TEST_DATABASE_URL"); value != "" {
+		return value
+	}
+	return defaultDSN
+}
+
+func migrate(dsn string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	_, err = store.Migrate(ctx, conn, db.Migrations)
+	return err
+}
+
+func admin(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	adminOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		adminPool, adminErr = pgxpool.New(ctx, dsn())
+		if adminErr == nil {
+			adminErr = adminPool.Ping(ctx)
+		}
+	})
+	if adminErr != nil {
+		t.Fatalf("open admin pool: %v", adminErr)
+	}
+	return adminPool
+}

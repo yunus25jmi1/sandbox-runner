@@ -92,3 +92,42 @@ Recorded deviations (both folded back into `docs/plan.md`):
   "logs applied versions" requirement.
 - The Verify block uses `docker compose up -d --wait postgres` so the first migrate
   cannot race Postgres startup. No sleep or raised timeout is used.
+
+## M1-T2 — Store: pool, tenant auth, submit, and get
+
+Date: 2026-12-03. Files added: `internal/store/{store,models,errors,tenants,jobs}.go`,
+`internal/store/{tenants,jobs}_test.go` (package `store_test`), and
+`internal/testutil/db.go`. `go mod tidy` added two indirect, pinned modules required by
+`pgxpool`: `github.com/jackc/puddle/v2 v2.2.3` and `golang.org/x/sync v0.23.0`.
+
+Verify sequence from `docs/plan.md` M1-T2:
+
+```bash
+docker compose up -d postgres
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+go test -race -count=1 ./internal/store/ -run 'TestAuthenticate|TestSubmitJob|TestGetJob'
+go test -race -count=10 ./internal/store/ -run 'TestSubmitJobConcurrentIdempotency'
+```
+
+Observed:
+
+- First command: `ok sandbox-runner/internal/store 1.569s`. All four `TestAuthenticate`
+  subtests (active, unknown, revoked, empty) pass; `TestSubmitJob` confirms
+  `created=true` for a new key, `created=false` with the same ID on replay, and
+  `ErrIdempotencyConflict` for the same key with a different `payload_hash`;
+  `TestGetJob` confirms `ErrNotFound` for a foreign tenant, a malformed job ID, a
+  malformed tenant ID, and a well-formed missing job (no `22P02` reaches Postgres).
+- Second command: 10/10 runs pass under `-race` (`ok … 2.683s`); each run asserts
+  exactly one `created=true` and one shared job ID across 10 concurrent submitters.
+- Full suite (`go test -race -count=1 ./...`): `ok sandbox-runner/internal/store
+  1.564s`, all other packages report no test files.
+- Residue after the suite: `tenants|api_keys|jobs|schema_migrations = 0|0|0|1`
+  (`SeedTenant` deletes its tenant on cleanup).
+
+Recorded deviations:
+
+- `internal/testutil` also exposes `RevokeAPIKey` (not named in the plan) because the
+  required "revoked key returns `ErrUnauthorized`" assertion needs a way to revoke.
+- `NewDB` defaults to the compose DSN and skips the test when Postgres is unreachable;
+  `TEST_DATABASE_URL` overrides the DSN. `MigrateOnce` still applies migrations once per
+  process under the advisory lock.
