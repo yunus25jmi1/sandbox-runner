@@ -131,3 +131,59 @@ Recorded deviations:
 - `NewDB` defaults to the compose DSN and skips the test when Postgres is unreachable;
   `TEST_DATABASE_URL` overrides the DSN. `MigrateOnce` still applies migrations once per
   process under the advisory lock.
+
+## M1-T3 — Store: lease claim, heartbeat, completion, reclaim
+
+Date: 2026-12-03. Files added: `internal/store/lease.go`,
+`internal/store/lease_test.go` (package `store_test`), and
+`internal/testutil.SeedJobs` in `internal/testutil/db.go`.
+
+Verify sequence from `docs/plan.md` M1-T3:
+
+```bash
+docker compose up -d --wait postgres
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+go test -race -count=1 -v ./internal/store/
+go test -race -count=10 -v ./internal/store/ -run 'TestClaimConcurrent|TestReclaim'
+```
+
+Observed:
+
+- `docker compose up -d --wait postgres` → `sandbox-runner-postgres-1 Healthy`.
+- First command: every test `PASS`, `ok sandbox-runner/internal/store 2.194s`, and
+  zero `--- SKIP` lines (the run was verbose specifically so a database-down skip
+  could not hide). New cases cover: `ClaimJobs` returns `Status=leased`,
+  `Attempts=1`, a lease deadline, the decoded `Env` map, the raw `Stdin` bytes, and
+  sorted `EnvKeys`; a second claim returns zero jobs. `TestHeartbeat` passes on an
+  active lease and returns `ErrNotFound` for a stale worker, a stale attempt, and a
+  `ForceExpire`d lease. `TestCompleteJob` returns `ErrNotFound` for a stale worker,
+  a stale attempt, and a replay against the terminal job, while a completion issued
+  after `ForceExpire` still succeeds — the Decision #13 asymmetry. `TestReclaimExpired`
+  proves first expiry → `queued` with `worker_id`/`lease_expires_at`/`started_at`/
+  `failure_reason`/`finished_at` all null and `Outcome="requeued"`; second expiry →
+  `failed`/`lease_exhausted`/`finished_at` set with `Outcome="exhausted"`; a further
+  claim returns zero jobs (attempt budget respected) and a second `ReclaimExpired`
+  returns no results.
+- Gate command: `10` × `TestClaimConcurrent` `PASS` and `10` × `TestReclaimExpired`
+  `PASS`, `PASS`, `ok sandbox-runner/internal/store 4.329s`. `TestClaimConcurrent`
+  runs 16 goroutines × 5 `ClaimJobs(limit 5)` over 200 seeded jobs and asserts every
+  seeded ID is claimed exactly once with zero duplicates and zero missed, then that
+  a final claim drains nothing. 10/10 runs pass under `-race`.
+- Full suite (`go test -race -count=1 ./...`): `ok sandbox-runner/internal/store
+  2.315s`; all other packages report no test files.
+- `gofmt -l .` prints nothing; `go vet ./...` clean.
+- Residue after the suite: `tenants|api_keys|jobs|schema_migrations = 0|0|0|1`.
+
+Recorded deviations:
+
+- The claim CTE aliases its column as `picked_id` (`select id as picked_id …`) instead
+  of `id`. The first gate run failed with `column reference "id" is ambiguous
+  (SQLSTATE 42702)`: in the `UPDATE … FROM picked … RETURNING` list the shared
+  `jobColumns` leaves `id` unqualified, and `picked` also has an `id`. Aliasing the
+  CTE column removes the ambiguity so `returning` can keep using the shared column
+  list. Root cause fixed; no test or timeout was changed.
+- `internal/store/jobs.go` gained an unexported `scanJobWith(row, extra ...any)` that
+  `scanJob` delegates to, so `ClaimJobs` can append the raw `stdin` destination and
+  return decoded `Env`/`Stdin` on `ClaimedJob`. No exported signature changed, so no
+  store-contract blast-radius run was required.
+

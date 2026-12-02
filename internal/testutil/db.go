@@ -106,6 +106,44 @@ func RevokeAPIKey(t *testing.T, rawKey string) {
 	}
 }
 
+// SeedJobs inserts n queued jobs for a fresh tenant and returns their IDs. The
+// tenant is removed when the test ends.
+func SeedJobs(t *testing.T, n int) []string {
+	t.Helper()
+	tenantID := SeedTenant(t)
+	rows, err := admin(t).Query(context.Background(), `
+		insert into jobs (tenant_id, idempotency_key, payload_hash, image_ref, argv, env, stdin)
+		select $1::uuid,
+		       'seed-' || g,
+		       sha256(convert_to('{"seed":' || g || '}', 'UTF8')),
+		       'alpine@sha256:' || repeat('a', 64),
+		       array['sh', '-c', 'true'],
+		       jsonb_build_object('KEY', 'value-' || g),
+		       case when g % 2 = 0 then 'stdin-' || g end
+		from generate_series(1, $2) g
+		returning id::text`, tenantID, n)
+	if err != nil {
+		t.Fatalf("seed jobs: %v", err)
+	}
+	defer rows.Close()
+
+	ids := make([]string, 0, n)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("seed jobs: scan: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("seed jobs: %v", err)
+	}
+	if len(ids) != n {
+		t.Fatalf("seed jobs: inserted %d, want %d", len(ids), n)
+	}
+	return ids
+}
+
 // ForceExpire moves a leased job's lease into the past for reclaim tests.
 func ForceExpire(t *testing.T, jobID string) {
 	t.Helper()

@@ -124,22 +124,32 @@ func (s *Store) GetJob(ctx context.Context, tenantID, jobID string) (Job, error)
 }
 
 func scanJob(row pgx.Row) (Job, error) {
+	job, _, err := scanJobWith(row)
+	return job, err
+}
+
+// scanJobWith scans jobColumns and returns the decoded env values as well; the
+// extra destinations are appended after the shared column list.
+func scanJobWith(row pgx.Row, extra ...any) (Job, map[string]string, error) {
 	var (
 		job     Job
 		envJSON string
 	)
-	err := row.Scan(&job.ID, &job.TenantID, &job.Status, &job.Image, &job.Argv,
+	dest := []any{
+		&job.ID, &job.TenantID, &job.Status, &job.Image, &job.Argv,
 		&envJSON, &job.HasStdin, &job.TimeoutSeconds, &job.CPUMillis,
 		&job.MemoryMB, &job.PIDsLimit, &job.Attempts, &job.MaxAttempts,
 		&job.ExitCode, &job.FailureReason, &job.LogObjectKey, &job.LogBytes,
 		&job.LogTruncated, &job.CreatedAt, &job.StartedAt, &job.FinishedAt,
-		&job.LeaseExpiresAt)
-	if err != nil {
-		return Job{}, err
+		&job.LeaseExpiresAt,
+	}
+	dest = append(dest, extra...)
+	if err := row.Scan(dest...); err != nil {
+		return Job{}, nil, err
 	}
 	var env map[string]string
 	if err := json.Unmarshal([]byte(envJSON), &env); err != nil {
-		return Job{}, fmt.Errorf("decode job env: %w", err)
+		return Job{}, nil, fmt.Errorf("decode job env: %w", err)
 	}
 	keys := make([]string, 0, len(env))
 	for key := range env {
@@ -147,7 +157,7 @@ func scanJob(row pgx.Row) (Job, error) {
 	}
 	sort.Strings(keys)
 	job.EnvKeys = keys
-	return job, nil
+	return job, env, nil
 }
 
 // validUUID reports whether s is a canonical 8-4-4-4-12 hexadecimal UUID.
