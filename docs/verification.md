@@ -187,3 +187,79 @@ Recorded deviations:
   return decoded `Env`/`Stdin` on `ClaimedJob`. No exported signature changed, so no
   store-contract blast-radius run was required.
 
+## M1-T4 — API core: submit, get, logs stub, health
+
+Date: 2026-12-03. Files added: `internal/api/{server,router,errors,params,auth,jobs,logs,health}.go`,
+`internal/api/api_test.go` (package `api_test`), and `cmd/api/main.go`. `go mod tidy`
+added `github.com/go-chi/chi/v5 v5.5.0` as the only new direct dependency. The API
+owns no SQL and never migrates; it calls `store.Authenticate`, `store.SubmitJob`,
+`store.GetJob`, and `store.Ping` only.
+
+Verify sequence from `docs/plan.md` M1-T4:
+
+```bash
+docker compose up -d --wait postgres
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+go test -race -count=1 -v ./internal/api/
+go build ./cmd/api && go vet ./... && test -z "$(gofmt -l .)"
+```
+
+Observed:
+
+- `docker compose up -d --wait postgres` → `sandbox-runner-postgres-1 Healthy`.
+- `go test -race -count=1 -v ./internal/api/` → exit 0, `ok sandbox-runner/internal/api
+  2.682s`, **62 `--- PASS` (11 top-level + subtests), 0 `--- SKIP`, 0 `--- FAIL`**. The
+  verbose run was deliberate: `testutil.NewDB` skips when the database is unreachable,
+  so a silent SKIP would otherwise look like a pass. Coverage of the gate's watchpoints:
+  - Exact 20-key DTO: every job response is unmarshaled into
+    `map[string]json.RawMessage` and its sorted keys must equal the 20 spec keys; the
+    test also asserts `tenant_id`, `log_object_key`, `payload_hash`, `idempotency_key`,
+    `env`, and `stdin` are absent, `env_keys` is sorted, and the stdin secret never
+    appears in the response body.
+  - Status boundaries: `TestSubmitValidation` runs 27 cases, all `422
+    validation_failed` with the expected `details[].field`; `TestSubmitBodyTooLarge`
+    (`200 KiB` body) → `413 request_too_large`; `TestSubmitContentType` → `415` for
+    `text/plain` and missing, `201` for `application/json; charset=utf-8` and
+    `Application/JSON`; malformed path UUIDs → `404 not_found`;
+    `TestNoFourHundredResponses` proves no input path yields `400`.
+  - Segment-boundary allowlist: `alpine` and `alpine/git` → `201`; `alpine-evil` and
+    `alpinex/git` → `422` with an `image` detail; nil prefixes deny all.
+  - Canonical `payload_hash`: `TestSubmitCanonicalDefaults` replays minimal
+    `{"image":…}` and an explicit all-defaults body (with `[]`, `{}`, and `null`) to the
+    same key as `200` with identical IDs, while adding `env` → `409
+    idempotency_conflict` and a reordered-but-equal `env` replays `200`.
+- `go build ./cmd/api && go vet ./... && test -z "$(gofmt -l .)"` → `LINT-OK`, exit 0.
+- Full suite (`go test -race -count=1 ./...`) → `ok sandbox-runner/internal/api 2.743s`,
+  `ok sandbox-runner/internal/store 2.238s`; other packages report no test files.
+- Residue after the suite: `tenants|api_keys|jobs|schema_migrations = 0|0|0|1`.
+- Manual binary proof (build separate from launch so `$!` is the binary's own PID):
+
+  ```bash
+  go build -o /tmp/sandbox-api ./cmd/api
+  DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable' \
+  LISTEN_ADDR='127.0.0.1:18080' ALLOWED_IMAGE_PREFIXES='alpine' \
+  /tmp/sandbox-api >/tmp/sandbox-api.log 2>&1 &
+  pid=$!
+  curl -sf --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/healthz
+  kill -TERM "$pid"
+  wait "$pid"; echo "exit=$?"
+  ```
+
+  Observed `{"status":"ok"}` for `/healthz` with no `Authorization` header, then
+  `exit=0` after `SIGTERM` (graceful shutdown), with the JSON logs showing
+  `"msg":"api listening"` and one `"msg":"http request"` line for the health check.
+  The process was reaped and the port closed. A first attempt backgrounded the whole
+  `go build && binary` list, so `$!` was a wrapper subshell and `wait` reported
+  `143`; that run was discarded and the proof redone as above.
+
+Recorded deviations:
+
+- `chi/v5@v5.5.0` is the only added direct dependency, exactly as the plan names; no
+  other router or middleware library was introduced.
+- The logs handler is a deliberate M1 stub: it returns `409 logs_not_ready` when
+  `log_object_key` is null and `404 not_found` for unknown, foreign, or malformed IDs.
+  M2-T3 replaces only this handler body once presigning lands.
+- `internal/api` exposes `JobResponse` so the test can decode it, but handlers never
+  marshal `store.Job` directly; the test pins the wire shape by raw key set so a future
+  refactor cannot silently change it.
+
