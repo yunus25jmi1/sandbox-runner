@@ -385,3 +385,91 @@ Recorded deviations:
 - The seeded key is `sha256("dev-key-change-me")` and is public by design; it is
   local-development-only and must never be reused outside the compose stack.
 
+## M1-T6 — Milestone 1 gate
+
+Date: 2026-12-03. No source changes: the gate exposed no defects. The only file touched
+is this one.
+
+Environment: `docker compose up -d postgres` (already running);
+`DATABASE_URL`/`TEST_DATABASE_URL` =
+`postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable`;
+`ALLOWED_IMAGE_PREFIXES=alpine`; `LISTEN_ADDR=127.0.0.1:8080`,
+`METRICS_ADDR=127.0.0.1:9090`.
+
+Verify sequence from `docs/plan.md` M1-T6:
+
+```bash
+go run ./cmd/migrate
+make seed
+go test -race -count=1 -v ./...
+go test -race -count=10 ./internal/store/ -run 'TestClaimConcurrent|TestSubmitJobConcurrentIdempotency'
+go build ./... && go vet ./... && test -z "$(gofmt -l .)"
+DIGEST=$(docker buildx imagetools inspect alpine:3.20 --format '{{json .Manifest.Digest}}' | tr -d '"')
+test -n "$DIGEST"
+```
+
+Observed:
+
+- `go run ./cmd/migrate` → `no migrations applied`, exit 0.
+- `make seed` → both statements `INSERT 0 0` (dev tenant/key already present), exit 0.
+- `go test -race -count=1 -v ./...` → exit 0; **26 top-level / 89 including subtests
+  PASS, 0 `--- SKIP`, 0 `--- FAIL`**; `ok sandbox-runner/internal/api 3.572s`,
+  `ok sandbox-runner/internal/store 2.353s`; the five remaining packages report no test
+  files.
+- `go test -race -count=10 ./internal/store/ -run
+  'TestClaimConcurrent|TestSubmitJobConcurrentIdempotency'` → exit 0,
+  `ok sandbox-runner/internal/store 4.936s`.
+- `go build ./... && go vet ./... && test -z "$(gofmt -l .)"` → `BUILD_OK`, `VET_OK`,
+  `GOFMT_OK`.
+- Digest resolution → `sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc`,
+  non-empty. This is the multi-arch manifest-list digest from buildx, not an invented
+  amd64 image ID.
+
+Manual smoke against the seeded dev key (`dev-key-change-me`), with the API built first
+and the binary backgrounded alone so `$!` is its own PID:
+
+```bash
+go build -o /tmp/sandbox-api ./cmd/api
+/tmp/sandbox-api > /tmp/sandbox-api.log 2>&1 &
+API_PID=$!
+trap 'kill "$API_PID" 2>/dev/null || true; wait "$API_PID" 2>/dev/null || true;
+      rm -f /tmp/sandbox-api' EXIT
+# bounded readiness poll: curl -fsS http://127.0.0.1:8080/healthz, 100 x 0.1s
+# submit/replay/conflict with smoke-1; GET job, malformed UUID, logs
+kill -TERM "$API_PID"; wait "$API_PID"
+```
+
+Observed:
+
+- Readiness: `READY=1`.
+- Status sequence: `201 200 409 200 404 409` (create, replay, conflict, GET job,
+  malformed UUID, logs).
+- `GET /v1/jobs/not-a-uuid` → `404`, body
+  `{"error":{"code":"not_found","message":"job not found","details":[]}}`; the API log
+  contains **0** occurrences of `22P02`.
+- `GET /v1/jobs/$JOB_ID` → `200`; the body omits the exact tokens `"tenant_id":`,
+  `"env":`, and `"stdin":`, and contains `"env_keys":[]` and `"has_stdin":false`.
+- `GET /v1/jobs/$JOB_ID/logs` → `409`.
+- `SIGTERM` → `exit=0`; zero `"level":"ERROR"` lines.
+- Residue: API processes `0`, listeners on 8080/9090 `0`,
+  `docker ps -aq --filter label=app=sandbox-runner` → 0 containers, and
+  `/tmp/sandbox-api` removed. `ASSERTION_FAILURES=0`.
+
+Pass criteria: every command exited 0; the smoke printed exactly
+`201 200 409 200 404 409`; the malformed-UUID body is the `not_found` envelope and no
+`22P02` appears in the log; no response body leaked `tenant_id`, `env`, or `stdin`; no
+containers exist. The gate is green.
+
+Recorded deviations:
+
+- The test run used `-v` and a separate `-count=10` concurrency run; the plan block lists
+  neither. Both are additions for evidence, not relaxations.
+- All smoke URLs pin `127.0.0.1` instead of `localhost`, avoiding an IPv6/IPv4
+  resolution mismatch between the listener and the probe.
+- The API is built first and backgrounded as a single command. Backgrounding a
+  `build && binary` compound list makes `$!` a wrapper subshell: `wait` reports `143`
+  and the binary is orphaned still bound to the ports. The trap kills the real PID and
+  removes the binary.
+- The body assertions grep the quoted tokens `"tenant_id":`, `"env":`, and `"stdin":`
+  so `"env_keys":` and `"has_stdin":` cannot false-positive.
+
