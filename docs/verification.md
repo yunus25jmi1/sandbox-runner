@@ -473,3 +473,57 @@ Recorded deviations:
 - The body assertions grep the quoted tokens `"tenant_id":`, `"env":`, and `"stdin":`
   so `"env_keys":` and `"has_stdin":` cannot false-positive.
 
+
+## M2-T1 — Sandbox runner: spec, lifecycle, logs, sweep
+
+Date: 2026-12-03. New package `internal/sandbox` only; no worker, store, S3, HTTP, or
+migration changes. `db/migrations/001_init.sql` remains frozen.
+
+Dependency change: `github.com/moby/moby/client v0.6.3`. Its option structs take
+`github.com/moby/moby/api/types/container` values, so `github.com/moby/moby/api v1.57.0`
+appears as a direct require; it is pinned by the client and is the only type dependency
+added. All other new modules are indirect (`go mod tidy`).
+
+Verify sequence from `docs/plan.md` M2-T1:
+
+- `gofmt -l .` → empty output.
+- `go build ./...` → exit 0.
+- `go vet ./...` → exit 0.
+- `go test -race -count=1 -v ./internal/sandbox/` → **58 PASS / 0 SKIP / 0 FAIL**,
+  `ok sandbox-runner/internal/sandbox 1.843s`.
+- `go test -race -count=1 -run '^$' ./...` → every package and test file compiles,
+  including the existing `internal/api` and `internal/store` suites.
+
+Pass criteria mapping:
+
+- `TestConfigIsolation` asserts from the pure `config(spec)` builder: `NetworkMode=none`,
+  `ReadonlyRootfs`, `CapDrop=["ALL"]`, `SecurityOpt=["no-new-privileges:true"]`,
+  `User=65534:65534`, `Memory == MemorySwap`, `NanoCPUs=CPU_millis*1e6`, `PidsLimit`,
+  `/tmp` tmpfs `rw,noexec,nosuid,size=64m`, `Init=true`, `AutoRemove=false`,
+  `LogConfig.Type="none"`, and no binds, mounts, devices, device requests, port
+  bindings, published ports, or exposed ports; it asserts all three labels
+  (`app=sandbox-runner`, `sandbox.job_id`, `sandbox.attempt`).
+- `TestDemux` feeds both streams through a 1-byte-per-`Read` wrapper with headers and
+  payloads split across reads, including 100 KiB payloads and an unknown stream that is
+  discarded; `TestDemuxTruncatedFrame` proves a cut frame is an error.
+- `TestLogCap` on a 5 MiB stream yields `head`, marker, and `tail` with
+  `len(head)+len(marker)+len(tail) == 4 MiB` exactly and
+  `tail == 4 MiB - len(head) - len(marker)`; `TestLogCapture` covers empty, verbatim,
+  over-budget, and exactly-4-MiB inputs; `TestLogCaptureSplitWrites` crosses the head
+  boundary one byte at a time.
+- `TestSweepKeep` drives `sweep` with a fake lister and asserts only rejected
+  containers are removed; `TestSweepKeepErrorStopsSweep` proves a keep error aborts
+  without removing anything. `Sweep(ctx, keep)` is the only reaping primitive; there is
+  no `RemoveStale`.
+- `TestResultPrecedence` covers all six combinations: timeout over OOM over non-zero
+  exit over Docker error, clean exit (nil), Docker error with zero exit
+  (`sandbox_error`), and Docker error after a non-zero exit (`nonzero_exit`).
+- `TestCleanupContextSurvivesCancelledParent` proves `ContainerKill`, the settling
+  `ContainerWait`, `ContainerInspect`, and `ContainerRemove` use
+  `context.WithoutCancel` plus a 10 s bound after the run context expires.
+
+Recorded additions: `TestConfigIsPure`, `TestDemuxTruncatedFrame`, `TestLogCapture`,
+`TestLogCaptureSplitWrites`, `TestSweepKeepErrorStopsSweep`, and
+`TestCleanupContextSurvivesCancelledParent` exceed the listed test set for evidence;
+they do not relax any listed assertion. Postgres, Docker, and MinIO were not required
+by this task and were not started.

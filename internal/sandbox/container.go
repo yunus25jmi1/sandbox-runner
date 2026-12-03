@@ -1,0 +1,96 @@
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+
+	"github.com/moby/moby/client"
+)
+
+// ContainerRef identifies a sandbox container by its labels.
+type ContainerRef struct {
+	ID      string
+	JobID   string
+	Attempt int
+}
+
+// containerLister is the subset of the Docker API Sweep needs.
+type containerLister interface {
+	ListContainers(ctx context.Context) ([]ContainerRef, error)
+	RemoveContainer(ctx context.Context, id string) error
+}
+
+// NewClient returns a Docker client configured from the environment
+// (DOCKER_HOST, DOCKER_TLS_VERIFY, DOCKER_CERT_PATH). API version negotiation
+// is on by default.
+func NewClient() (*client.Client, error) {
+	return client.New(client.FromEnv)
+}
+
+// Sweep removes every sandbox container for which keep returns false. It is
+// the only reaping primitive: callers decide which attempts are live and hand
+// the predicate over. A keep or remove error stops the sweep and is returned so
+// the worker can retry later rather than silently leaking containers.
+func (r *Runner) Sweep(ctx context.Context, keep func(ContainerRef) (bool, error)) error {
+	return sweep(ctx, dockerContainers{cli: r.cli}, keep)
+}
+
+func sweep(ctx context.Context, containers containerLister, keep func(ContainerRef) (bool, error)) error {
+	refs, err := containers.ListContainers(ctx)
+	if err != nil {
+		return fmt.Errorf("list sandbox containers: %w", err)
+	}
+	for _, ref := range refs {
+		alive, err := keep(ref)
+		if err != nil {
+			return fmt.Errorf("keep container %s: %w", ref.ID, err)
+		}
+		if alive {
+			continue
+		}
+		if err := containers.RemoveContainer(ctx, ref.ID); err != nil {
+			return fmt.Errorf("remove container %s: %w", ref.ID, err)
+		}
+	}
+	return nil
+}
+
+type dockerContainers struct {
+	cli *client.Client
+}
+
+func (d dockerContainers) ListContainers(ctx context.Context) ([]ContainerRef, error) {
+	listed, err := d.cli.ContainerList(ctx, client.ContainerListOptions{
+		All:     true,
+		Filters: client.Filters{}.Add("label", labelApp+"="+appName),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	refs := make([]ContainerRef, 0, len(listed.Items))
+	for _, item := range listed.Items {
+		rawAttempt, ok := item.Labels[labelAttempt]
+		if !ok {
+			return nil, fmt.Errorf("container %s is missing label %s", item.ID, labelAttempt)
+		}
+		attempt, err := strconv.Atoi(rawAttempt)
+		if err != nil {
+			return nil, fmt.Errorf("container %s has invalid %s label %q: %w", item.ID, labelAttempt, rawAttempt, err)
+		}
+		refs = append(refs, ContainerRef{
+			ID:      item.ID,
+			JobID:   item.Labels[labelJobID],
+			Attempt: attempt,
+		})
+	}
+	return refs, nil
+}
+
+func (d dockerContainers) RemoveContainer(ctx context.Context, id string) error {
+	if _, err := d.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true}); err != nil {
+		return err
+	}
+	return nil
+}
