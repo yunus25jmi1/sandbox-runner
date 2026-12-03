@@ -54,6 +54,7 @@ var jobResponseKeys = []string{
 
 type fixture struct {
 	handler http.Handler
+	metrics http.Handler
 	apiKey  string
 }
 
@@ -64,12 +65,38 @@ func newFixture(t *testing.T) *fixture {
 
 func newFixtureWithPrefixes(t *testing.T, prefixes []string) *fixture {
 	t.Helper()
+	// These fixtures exercise handlers, not the rate limiter, and several tests
+	// submit more than the production burst from one tenant. Lift the limits
+	// before api.New reads them; the rate-limit test builds its own server.
+	t.Setenv("RATE_LIMIT_RPS", "1000000")
+	t.Setenv("RATE_LIMIT_BURST", "1000000")
+	return newFixtureServer(t, prefixes)
+}
+
+// newFixtureServer builds a fixture from the current rate-limit environment, so
+// a test can pick the limiter settings before constructing the server.
+func newFixtureServer(t *testing.T, prefixes []string) *fixture {
+	t.Helper()
 	st := testutil.NewDB(t)
 	tenantID := testutil.SeedTenant(t)
 	apiKey := "key-" + tenantID
 	testutil.SeedAPIKey(t, tenantID, apiKey)
 	srv := api.New(st, slog.New(slog.NewJSONHandler(io.Discard, nil)), prefixes)
-	return &fixture{handler: srv.Handler(), apiKey: apiKey}
+	return &fixture{handler: srv.Handler(), metrics: srv.MetricsHandler(), apiKey: apiKey}
+}
+
+// newMultiTenantFixture builds one server with n tenants and returns their keys.
+func newMultiTenantFixture(t *testing.T, prefixes []string, n int) (*fixture, []string) {
+	t.Helper()
+	st := testutil.NewDB(t)
+	keys := make([]string, n)
+	for i := range keys {
+		tenantID := testutil.SeedTenant(t)
+		keys[i] = fmt.Sprintf("key-%d-%s", i, tenantID)
+		testutil.SeedAPIKey(t, tenantID, keys[i])
+	}
+	srv := api.New(st, slog.New(slog.NewJSONHandler(io.Discard, nil)), prefixes)
+	return &fixture{handler: srv.Handler(), metrics: srv.MetricsHandler(), apiKey: keys[0]}, keys
 }
 
 func (f *fixture) do(t *testing.T, method, path, authHeader, idemKey, contentType, body string) *httptest.ResponseRecorder {

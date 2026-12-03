@@ -263,3 +263,125 @@ Recorded deviations:
   marshal `store.Job` directly; the test pins the wire shape by raw key set so a future
   refactor cannot silently change it.
 
+## M1-T5 — Per-tenant rate limit, Prometheus metrics, dev seed
+
+Date: 2026-12-03. Files added: `internal/api/{ratelimit,metrics}.go`,
+`internal/api/{ratelimit,metrics}_test.go`, and `db/seed_dev.sql`; touched:
+`internal/api/{server,router,jobs,api_test}.go`, `cmd/api/main.go`, `Makefile`, and
+`.env.example`. `go mod tidy` added `golang.org/x/time v0.16.0` and
+`github.com/prometheus/client_golang v1.25.0` as the only new direct dependencies.
+
+Verify sequence from `docs/plan.md` M1-T5:
+
+```bash
+docker compose up -d postgres
+make seed && make seed
+docker compose exec -T postgres psql -U sandbox -d sandbox -tAc \
+  "select count(*) from tenants where name='dev';
+   select count(*) from api_keys k join tenants t on t.id=k.tenant_id where t.name='dev';"
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+go test -race -count=1 ./internal/api/ ./internal/store/
+go test -race -count=1 -v ./internal/api/
+go test -race -count=1 ./...
+go build ./... && go vet ./... && test -z "$(gofmt -l .)"
+```
+
+Observed:
+
+- `make seed` on clean dev rows → `INSERT 0 1` then `INSERT 0 1`; the immediate rerun
+  → `INSERT 0 0` then `INSERT 0 0`. The per-tenant counts were `1|1` (one `dev` tenant,
+  one key), proving the seed is idempotent and does not duplicate keys.
+- `go test -race -count=1 ./internal/api/ ./internal/store/` → exit 0,
+  `ok sandbox-runner/internal/api 3.351s`, `ok sandbox-runner/internal/store 2.225s`.
+- `go test -race -count=1 -v ./internal/api/` → exit 0, `ok sandbox-runner/internal/api
+  3.322s`, **68 `--- PASS` (17 top-level + 51 subtests), 0 `--- SKIP`, 0 `--- FAIL`**.
+  The six new tests are `TestMetricsHTTPRequestLabels`, `TestMetricsJobsSubmitted`,
+  `TestMetricsNotMountedOnPublicRouter`, `TestMetricsRegistryIsPerServer`,
+  `TestRateLimitZeroBurstRejectsEverySubmit`, and `TestRateLimitIsPerTenant`.
+- `go test -race -count=1 ./...` → `ok sandbox-runner/internal/api 3.384s`,
+  `ok sandbox-runner/internal/store 2.208s`; the remaining packages report no test files;
+  exit 0.
+- Residue after the suite: `tenants|api_keys|jobs|schema_migrations = 1|1|0|1`. The
+  non-zero rows are exactly the seeded `dev` tenant and key; every fixture tenant is
+  removed by its cleanup.
+- `go build ./... && go vet ./... && test -z "$(gofmt -l .)"` → `BUILD_OK`, exit 0.
+- Redaction grep (`grep -rn "redacted" internal/ docs/ db/ cmd/`) →
+  `NO_REDACTION_MARKERS`.
+
+Watchpoint coverage:
+
+- The request middleware reads `chi.RouteContext(r.Context()).RoutePattern()` **after**
+  `next.ServeHTTP`; an unmatched route records the fixed label `unmatched`, never the
+  raw path, and methods collapse to the closed set `GET|POST|HEAD|OTHER`.
+  `TestMetricsHTTPRequestLabels` asserts the series for `/healthz`, `/v1/jobs/{id}`,
+  `unmatched`, unauthenticated `POST /v1/jobs`, and `OTHER`, plus the banned label keys
+  (`tenant`, `tenant_id`, `job`, `job_id`) and absence of raw IDs/paths.
+- `rateLimitMiddleware` is mounted only on `POST /v1/jobs` and runs after
+  `requireAuth`, so the tenant is already resolved; GETs and `/healthz` are unlimited.
+  The metrics middleware is global, so 401, 404, and 429 responses are all counted.
+  `TestRateLimitZeroBurstRejectsEverySubmit` proves GET `/v1/jobs/{id}` stays 404 and
+  `/healthz` stays 200 under a zero-burst limiter.
+- `RATE_LIMIT_RPS=0` and `RATE_LIMIT_BURST=0` are read with `os.LookupEnv`, so an
+  explicit `"0"` is preserved instead of falling back to 10/20; a zero-burst limiter
+  never admits, which makes the 429 path deterministic with no sleeps.
+  `TestRateLimitIsPerTenant` sets `RPS=0, BURST=1` and proves each tenant's first submit
+  is `201` and its second is `429`, so buckets are not shared.
+- The third metric `sandbox_jobs_submitted_total{result}` is registered and incremented
+  for every outcome: `created` (201), `replayed` (200), `conflict` (409), and `rejected`
+  on `413`, `415`, `422`, and `429`. `TestMetricsJobsSubmitted` drains one of each and
+  asserts the exact counts.
+- Prometheus is served only on `METRICS_ADDR` (default `:9090`) through a private
+  registry; the public router answers `/metrics` with `404`, asserted by
+  `TestMetricsNotMountedOnPublicRouter`. `TestMetricsRegistryIsPerServer` proves one
+  server's counters cannot leak into another fixture. `cmd/api` shuts both
+  `http.Server`s down on `SIGINT`/`SIGTERM`, including when only one listener fails.
+- Manual dual-listener proof (build separate from launch so `$!` is the binary's own
+  PID):
+
+  ```bash
+  go build -o /tmp/sandbox-api ./cmd/api
+  DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable' \
+  LISTEN_ADDR='127.0.0.1:18081' METRICS_ADDR='127.0.0.1:19091' \
+  ALLOWED_IMAGE_PREFIXES='alpine' /tmp/sandbox-api >/tmp/api-dual.log 2>&1 &
+  pid=$!
+  curl -sf --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:18081/healthz
+  curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/metrics
+  curl -s -o /dev/null http://127.0.0.1:18081/no-such-route
+  curl -s http://127.0.0.1:19091/metrics | grep sandbox_http_requests_total
+  kill -TERM "$pid"
+  wait "$pid"; echo "exit=$?"
+  ```
+
+  Observed `{"status":"ok"}`, public `/metrics` status `404`, and on the metrics
+  listener `sandbox_http_requests_total{method="GET",route="/healthz",status="200"} 1`
+  and `sandbox_http_requests_total{method="GET",route="unmatched",status="404"} 2` (the
+  public `/metrics` probe and `/no-such-route`). `SIGTERM` produced `exit=0`, zero
+  `"level":"ERROR"` lines, both `"msg":"api listening"` / `"msg":"metrics listening"`
+  lines, and no process or listener left behind. A first attempt backgrounded the whole
+  `cd && go build && binary` list, so `$!` was a wrapper subshell, `wait` reported
+  `143`, and the real binary stayed bound to both ports; that run was discarded, the
+  orphan was terminated and the ports confirmed free, and the proof was redone as
+  above.
+
+Recorded deviations:
+
+- The plan names a `scripts/seed.sh` hook; the M1 skeleton has no such script, so the
+  Makefile pipes `db/seed_dev.sql` into `docker compose exec -T postgres psql` with
+  `ON_ERROR_STOP=1`. The SQL itself is idempotent, which is what `make seed && make
+  seed` verifies.
+- Rate-limit environment parsing lives in `internal/api` (`limitersFromEnv`) rather than
+  `internal/config`, keeping `api.New`'s signature and the config package stable.
+  Unset/empty values use 10/20; malformed or negative values log a warning and use the
+  default; explicit zero is honoured.
+- Each `api.Server` owns a private `prometheus.Registry`. This keeps `/metrics` off the
+  public router, prevents fixture-to-fixture metric collisions, and is what makes the
+  per-server isolation test possible. The handler is exposed as `MetricsHandler()` and
+  bound to its own listener in `cmd/api`.
+- `metrics_test.go` parses the Prometheus text exposition format with a small local
+  parser instead of importing `prometheus/common/expfmt`, so no extra direct test
+  dependency was added.
+- `sandbox_jobs_submitted_total` is not incremented on `500` paths; the plan's `result`
+  enum covers only the four client-visible submit outcomes.
+- The seeded key is `sha256("dev-key-change-me")` and is public by design; it is
+  local-development-only and must never be reused outside the compose stack.
+

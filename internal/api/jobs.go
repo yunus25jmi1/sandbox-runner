@@ -129,6 +129,10 @@ func newJobResponse(job store.Job) JobResponse {
 // idempotency, and inserts it. Ordering matters: content type, body limit,
 // strict decode, field bounds, defaults, canonical hash, then SQL.
 func (s *Server) submitJob(w http.ResponseWriter, r *http.Request) {
+	reject := func() {
+		s.metrics.submitted.WithLabelValues("rejected").Inc()
+	}
+
 	tenant, ok := tenantFrom(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, codeUnauthorized, "missing bearer token")
@@ -137,12 +141,14 @@ func (s *Server) submitJob(w http.ResponseWriter, r *http.Request) {
 
 	idemKey := r.Header.Get("Idempotency-Key")
 	if issue := idempotencyKeyIssue(idemKey); issue != "" {
+		reject()
 		writeValidationError(w, []fieldDetail{{Field: "Idempotency-Key", Issue: issue}})
 		return
 	}
 
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
+		reject()
 		writeError(w, http.StatusUnsupportedMediaType, codeUnsupportedMediaType,
 			"Content-Type must be application/json")
 		return
@@ -154,10 +160,12 @@ func (s *Server) submitJob(w http.ResponseWriter, r *http.Request) {
 
 	var req submitRequest
 	if err := dec.Decode(&req); err != nil {
+		reject()
 		s.writeDecodeError(w, err)
 		return
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		reject()
 		if err == nil {
 			writeValidationError(w, []fieldDetail{{
 				Field: "body",
@@ -171,6 +179,7 @@ func (s *Server) submitJob(w http.ResponseWriter, r *http.Request) {
 
 	spec, details := normalizeAndValidate(&req, s.allowedImagePrefixes)
 	if len(details) > 0 {
+		reject()
 		writeValidationError(w, details)
 		return
 	}
@@ -204,6 +213,7 @@ func (s *Server) submitJob(w http.ResponseWriter, r *http.Request) {
 		MaxAttempts:    spec.MaxAttempts,
 	})
 	if errors.Is(err, store.ErrIdempotencyConflict) {
+		s.metrics.submitted.WithLabelValues("conflict").Inc()
 		writeError(w, http.StatusConflict, codeIdempotencyConflict,
 			"Idempotency-Key was already used with a different payload")
 		return
@@ -216,7 +226,10 @@ func (s *Server) submitJob(w http.ResponseWriter, r *http.Request) {
 
 	status := http.StatusOK
 	if created {
+		s.metrics.submitted.WithLabelValues("created").Inc()
 		status = http.StatusCreated
+	} else {
+		s.metrics.submitted.WithLabelValues("replayed").Inc()
 	}
 	writeJSON(w, status, newJobResponse(job))
 }

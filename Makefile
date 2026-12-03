@@ -14,9 +14,9 @@ reset:
 migrate:
 	DATABASE_URL='$(DATABASE_URL)' go run ./cmd/migrate
 
-# scripts/seed.sh arrives in M1-T5.
+# Idempotent: safe to run repeatedly against a live database.
 seed:
-	./scripts/seed.sh
+	docker compose exec -T postgres psql -U sandbox -d sandbox -v ON_ERROR_STOP=1 -f - < db/seed_dev.sql
 
 # The proof owns its transaction and rolls back, so it is safe to re-run.
 db-check:

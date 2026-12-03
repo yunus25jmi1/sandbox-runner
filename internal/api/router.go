@@ -12,13 +12,13 @@ import (
 // stays reachable for the load balancer.
 func (s *Server) router() http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID, middleware.Recoverer, s.requestLog)
+	r.Use(s.metricsMiddleware, middleware.RequestID, middleware.Recoverer, s.requestLog)
 
 	r.Get("/healthz", s.health)
 
 	r.Group(func(r chi.Router) {
 		r.Use(s.requireAuth)
-		r.Post("/v1/jobs", s.submitJob)
+		r.With(s.rateLimit).Post("/v1/jobs", s.submitJob)
 		r.Get("/v1/jobs/{id}", s.getJob)
 		r.Get("/v1/jobs/{id}/logs", s.getJobLogs)
 	})
