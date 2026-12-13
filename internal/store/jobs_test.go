@@ -123,6 +123,57 @@ func TestGetJob(t *testing.T) {
 	}
 }
 
+// TestGetJobByID covers the worker's unscoped lookup, including the UUID guard
+// that keeps malformed container labels away from a uuid cast (22P02).
+func TestGetJobByID(t *testing.T) {
+	st := testutil.NewDB(t)
+	ctx := context.Background()
+	tenantID := testutil.SeedTenant(t)
+
+	params := newParams(tenantID, "get-by-id-key")
+	params.Env = map[string]string{"A": "1"}
+	params.Stdin = []byte("stdin payload")
+	submitted, created, err := st.SubmitJob(ctx, params)
+	if err != nil {
+		t.Fatalf("SubmitJob() error = %v", err)
+	}
+	if !created {
+		t.Fatal("SubmitJob() created = false, want true")
+	}
+
+	got, err := st.GetJobByID(ctx, submitted.ID)
+	if err != nil {
+		t.Fatalf("GetJobByID() error = %v", err)
+	}
+	if got.ID != submitted.ID || got.TenantID != tenantID || got.Status != "queued" {
+		t.Fatalf("GetJobByID() = (%q, %q, %q), want (%q, %q, queued)",
+			got.ID, got.TenantID, got.Status, submitted.ID, tenantID)
+	}
+	if !slices.Equal(got.EnvKeys, []string{"A"}) || !got.HasStdin {
+		t.Fatalf("GetJobByID() env keys = %v, has stdin = %v", got.EnvKeys, got.HasStdin)
+	}
+
+	missing := "00000000-0000-4000-8000-000000000000"
+	if _, err := st.GetJobByID(ctx, missing); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetJobByID(unknown) error = %v, want ErrNotFound", err)
+	}
+
+	malformed := []string{
+		"",
+		"not-a-uuid",
+		"1234",
+		"00000000-0000-4000-8000-00000000000g",
+		"00000000000040008000000000000000",
+	}
+	for _, id := range malformed {
+		t.Run("malformed/"+id, func(t *testing.T) {
+			if _, err := st.GetJobByID(ctx, id); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("GetJobByID(%q) error = %v, want ErrNotFound", id, err)
+			}
+		})
+	}
+}
+
 func TestSubmitJobConcurrentIdempotency(t *testing.T) {
 	st := testutil.NewDB(t)
 	tenantID := testutil.SeedTenant(t)

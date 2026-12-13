@@ -123,6 +123,27 @@ func (s *Store) GetJob(ctx context.Context, tenantID, jobID string) (Job, error)
 	return job, nil
 }
 
+// GetJobByID returns a job by ID without tenant scoping. It exists for the
+// worker's container sweep, which only has the job ID from a container label.
+// Malformed IDs are rejected before any SQL runs so they can never reach a uuid
+// cast.
+func (s *Store) GetJobByID(ctx context.Context, jobID string) (Job, error) {
+	if !validUUID(jobID) {
+		return Job{}, ErrNotFound
+	}
+	job, err := scanJob(s.pool.QueryRow(ctx, `
+		select `+jobColumns+`
+		from jobs
+		where id = $1::uuid`, jobID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Job{}, ErrNotFound
+	}
+	if err != nil {
+		return Job{}, fmt.Errorf("select job by id: %w", err)
+	}
+	return job, nil
+}
+
 func scanJob(row pgx.Row) (Job, error) {
 	job, _, err := scanJobWith(row)
 	return job, err

@@ -527,3 +527,121 @@ Recorded additions: `TestConfigIsPure`, `TestDemuxTruncatedFrame`, `TestLogCaptu
 `TestCleanupContextSurvivesCancelledParent` exceed the listed test set for evidence;
 they do not relax any listed assertion. Postgres, Docker, and MinIO were not required
 by this task and were not started.
+
+## M2-T2 — Worker loop
+
+Date: 2026-12-13. Files added: `internal/worker/{worker,reclaim,sweep,metrics}.go`,
+`internal/worker/worker_test.go`, and `cmd/worker/main.go`; touched:
+`internal/config/config.go` (new `LeaseTTL`, `HeartbeatInterval`, `ReclaimInterval`,
+`SweepInterval`, `LogUploadTimeout`, `WorkerPollInterval`, `WorkerConcurrency`, and
+`WorkerMetricsAddr` fields), `.env.example` (`LEASE_TTL`, `HEARTBEAT_INTERVAL`,
+`RECLAIM_INTERVAL`, `SWEEP_INTERVAL`, `LOG_UPLOAD_TIMEOUT`, `WORKER_POLL_INTERVAL`,
+`WORKER_CONCURRENCY`, `WORKER_METRICS_ADDR`), and `internal/store/jobs.go` plus
+`internal/store/jobs_test.go` (`GetJobByID` and `TestGetJobByID`). No migration, HTTP
+shape, or existing store signature changed; `db/migrations/001_init.sql` remains frozen.
+
+Verify sequence from `docs/plan.md` M2-T2, run from the repo root:
+
+```bash
+docker compose up -d postgres
+docker compose exec -T postgres pg_isready -U sandbox -d sandbox
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+gofmt -l .
+go build ./...
+go vet ./...
+go test -race -count=1 ./internal/worker/ ./internal/store/
+go test -race -count=1 -v ./internal/worker/
+go build ./cmd/worker
+```
+
+Observed:
+
+- `docker compose up -d postgres` → `Container sandbox-runner-postgres-1 Running`.
+- `docker compose exec -T postgres pg_isready -U sandbox -d sandbox` →
+  `/run/postgresql:5432 - accepting connections`.
+- `gofmt -l .` → no output; `go build ./...` and `go vet ./...` → exit 0.
+- Combined gate command → exit 0:
+
+  ```text
+  ok  	sandbox-runner/internal/worker	1.758s
+  ok  	sandbox-runner/internal/store	1.384s
+  ```
+
+- `go test -race -count=1 -v ./internal/worker/` → exit 0, all tests PASS:
+
+  ```text
+  === RUN   TestWorkerCompletion
+  === RUN   TestWorkerCompletion/success
+  === RUN   TestWorkerCompletion/nonzero_exit
+  --- PASS: TestWorkerCompletion (0.15s)
+      --- PASS: TestWorkerCompletion/success (0.11s)
+      --- PASS: TestWorkerCompletion/nonzero_exit (0.04s)
+  === RUN   TestWorkerLeaseLostCompletionNoOp
+  --- PASS: TestWorkerLeaseLostCompletionNoOp (0.03s)
+  === RUN   TestWorkerHeartbeatLossCancelsRun
+  --- PASS: TestWorkerHeartbeatLossCancelsRun (0.05s)
+  === RUN   TestWorkerClaimPathSweep
+  --- PASS: TestWorkerClaimPathSweep (0.07s)
+  === RUN   TestWorkerReclaimSweepsExhaustedOnly
+  --- PASS: TestWorkerReclaimSweepsExhaustedOnly (0.07s)
+  === RUN   TestWorkerStartupSweep
+  --- PASS: TestWorkerStartupSweep (0.05s)
+  === RUN   TestWorkerShutdownWaitsForInflightRun
+  --- PASS: TestWorkerShutdownWaitsForInflightRun (0.13s)
+  === RUN   TestWorkerNoGoroutineLeak
+  --- PASS: TestWorkerNoGoroutineLeak (0.05s)
+  PASS
+  ok  	sandbox-runner/internal/worker	1.781s
+  ```
+
+- Store package verification: `go test -race -count=1 -v ./internal/store/` reported
+  PASS with 0 `--- SKIP` lines and `ok sandbox-runner/internal/store 1.390s`. The new
+  `TestGetJobByID` covers the worker's unscoped lookup, including `ErrNotFound` for an
+  unknown and for malformed IDs, and confirms decoded `EnvKeys`/`HasStdin`.
+- Repeat stability: the combined command was run three additional times; every run
+  passed (`internal/worker` 1.760s/1.757s/1.802s, `internal/store`
+  1.350s/1.374s/1.380s). No test was skipped.
+- `go build ./cmd/worker` → exit 0. The resulting untracked `./worker` binary was then
+  deleted, so the working tree contains no build artifact.
+
+Pass criteria mapping:
+
+- Fake-runner success → `TestWorkerCompletion/success` asserts `succeeded`,
+  `exit_code=0`, attempts 1, a `finished_at`, and a nil `failure_reason`.
+- Non-zero exit → `TestWorkerCompletion/nonzero_exit` asserts `failed`, `exit_code=3`,
+  and `failure_reason='nonzero_exit'`.
+- `ForceExpire` during a run → `TestWorkerLeaseLostCompletionNoOp` requeues via
+  `ReclaimExpired` (`outcome="requeued"`), the late completion is a no-op, and the row
+  stays `queued` at attempt 1 with nil exit, failure reason, and finished timestamp.
+- Heartbeat error cancels the run and completes nothing →
+  `TestWorkerHeartbeatLossCancelsRun` leaves the job `running` at attempt 1 with nil
+  exit, failure reason, and finished timestamp, so the reclaim path still owns it.
+- Claim-path `Sweep` → `TestWorkerClaimPathSweep` removes only the stale attempt of the
+  claimed job (`stale-container`) and keeps that job's live attempt and the other
+  job's container; the startup sweep in that run removes nothing.
+- Reclaim sweeps only an exhausted job → `TestWorkerReclaimSweepsExhaustedOnly` drives
+  attempt 2 to `failed`/`lease_exhausted`, removes `exhausted-container`, and leaves
+  the live job `running` with its container untouched.
+- Startup/periodic sweep → `TestWorkerStartupSweep` removes a terminal job's container
+  and keeps a live queued job's container. The periodic ticker reuses the same `sweep`
+  function; it is not ticked separately in the test.
+- Shutdown waits for an in-flight run → `TestWorkerShutdownWaitsForInflightRun` cancels
+  the worker context (the path `SIGTERM` triggers in `cmd/worker`), proves `Run` does
+  not return while the run is blocked, then releases it and asserts the job reaches
+  `succeeded` with `exit_code=0`.
+- No goroutine left → `TestWorkerNoGoroutineLeak` waits for `runtime.NumGoroutine()` to
+  fall back to its pre-`Run` baseline after shutdown.
+
+Recorded additions and deviations:
+
+- `worker_test.go` gives this package its own scratch database in `TestMain` (named
+  from `TEST_DATABASE_URL`) because `ClaimJobs`/`ReclaimExpired` are global and `go
+  test` runs package binaries in parallel; a shared database would let the worker and
+  store suites claim each other's fixtures. If the scratch database cannot be created,
+  `TestMain` prints a warning and falls back to the shared test database; the scratch
+  database is dropped after `m.Run()`.
+- Docker/MinIO integration tests were not run: they are not part of this gate, and the
+  worker tests drive the real database through a fake two-method `Runner` rather than
+  executing containers.
+- `go build ./cmd/worker` was run separately from the combined suite so the produced
+  `./worker` binary could be removed immediately; no build artifact is left behind.
