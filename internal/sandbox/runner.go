@@ -15,6 +15,12 @@ const (
 	// cleanupTimeout bounds kill, inspect, and remove after the run context
 	// has already expired, so cleanup can never hang on a wedged daemon.
 	cleanupTimeout = 10 * time.Second
+	// dockerCallTimeout bounds any individual Docker API call whose caller did
+	// not already supply a tighter deadline (image inspect and sweep calls).
+	dockerCallTimeout = 10 * time.Second
+	// maxRunTimeout matches the API's maximum timeout_seconds so a Spec with a
+	// non-positive Timeout still cannot make create/attach/start/wait unbounded.
+	maxRunTimeout = time.Hour
 	// drainTimeout bounds how long Run waits for the attach stream to reach
 	// EOF after the container is gone.
 	drainTimeout = 5 * time.Second
@@ -36,11 +42,20 @@ func cleanupContext(parent context.Context) (context.Context, context.CancelFunc
 	return context.WithTimeout(context.WithoutCancel(parent), cleanupTimeout)
 }
 
+// dockerCallContext bounds one Docker API call while still honoring any
+// earlier deadline already carried by parent.
+func dockerCallContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, dockerCallTimeout)
+}
+
 // Run executes spec and returns its result. The container is removed before
 // Run returns on every path, including create/start/attach failures.
 func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr error) {
 	// Never pull: a missing image is a sandbox_error for this attempt.
-	if _, err := r.cli.ImageInspect(ctx, spec.Image); err != nil {
+	imageCtx, cancelImageInspect := dockerCallContext(ctx)
+	_, err := r.cli.ImageInspect(imageCtx, spec.Image)
+	cancelImageInspect()
+	if err != nil {
 		runErr = fmt.Errorf("inspect image %q: %w", spec.Image, err)
 		result.Err = runErr
 		return result, runErr
@@ -48,12 +63,12 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 
 	cfg, hostCfg := config(spec)
 
-	runCtx := ctx
-	if spec.Timeout > 0 {
-		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, spec.Timeout)
-		defer cancel()
+	runTimeout := spec.Timeout
+	if runTimeout <= 0 {
+		runTimeout = maxRunTimeout
 	}
+	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	defer cancel()
 
 	created, err := r.cli.ContainerCreate(runCtx, client.ContainerCreateOptions{
 		Config:     &cfg,

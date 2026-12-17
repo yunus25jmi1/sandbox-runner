@@ -210,3 +210,51 @@ go test -race -count=1 -tags=integration ./...
 go build ./... && test -z "$(gofmt -l .)" && go vet ./...
   exit 0
 ```
+
+## Entry 4 — 2026-12-17: M2-T5 OOM and fork-bomb isolation proofs
+
+### Summary
+
+| Metric | Result |
+|---|---:|
+| Files added | 1 (`tests/integration/isolation_test.go`) |
+| New test functions | 3 (`TestOOMKilled`, `TestForkBombIsolated`, `TestConcurrentJobUnaffected`) |
+| Bomb jobs exercised per verify run | 4 (2 OOM, 2 fork bomb; concurrent test runs 1 OOM + 1 fork bomb alongside healthy) |
+| Healthy jobs exercised | 1 (concurrent run alongside OOM and fork bomb) |
+| OOM assertions | `failed` + `oom_killed` in both single and concurrent runs |
+| Fork-bomb assertions | `failed` + `timed_out` (no alternate needed) |
+| Concurrent healthy assertion | `succeeded`, `attempts=1`, `exit_code=0`, `finished_at` set |
+| Worker `/metrics` checks | 3 / 3 tests (claimed counter + failure-reason labels) |
+| `DATA RACE` reports | 0 |
+| Containers left after runs | 0 |
+| Verify package duration | 67.892s |
+
+### Delivered engineering
+
+| Area | Engineering solution | Numerical outcome |
+|---|---|---|
+| OOM injection | 64 MiB cgroup limit with awk heap-growth loop; asserts daemon `oom_killed` mapping | 1 OOM path per OOM test |
+| PIDs bomb | 32-PID cgroup limit, self-piping shell function, `exec sleep 60` PID-1 keeper, 5s deadline | 1 pids-bomb path per fork-bomb test |
+| Concurrency isolation | Worker concurrency 3; healthy job confirmed running before both bombs submitted | 3 concurrent jobs, healthy unaffected |
+| Worker liveness | Allocates a free port with `freePort()`, polls `/metrics` until failure labels and claim count appear, signal-0 liveness check | 3 / 3 live-worker checks |
+| Cleanup | Graceful SIGTERM, stderr race scan, zero-container assertion | 0 leaked containers |
+
+### Verification snapshot
+
+```text
+go test -race -count=1 -tags=integration ./tests/integration/ \
+  -run 'TestOOMKilled|TestForkBomb|TestConcurrentJobUnaffected' -v
+  TestOOMKilled                PASS (25.75s)
+  TestForkBombIsolated         PASS (20.28s)
+  TestConcurrentJobUnaffected  PASS (20.52s)
+  ok sandbox-runner/tests/integration 67.892s
+
+go test -race -count=1 -tags=integration ./...
+  all packages pass, including tests/integration (89.856s)
+
+go test -race -count=1 ./...
+  all 7 unit packages pass
+
+go build ./... && test -z "$(gofmt -l .)" && go vet ./...
+  exit 0
+```

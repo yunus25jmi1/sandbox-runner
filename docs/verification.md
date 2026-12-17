@@ -920,3 +920,206 @@ Additional checks:
   including `ok sandbox-runner/tests/integration 33.324s`; existing worker
   claim-path keep predicate test remains green.
 - `go build ./...`, `gofmt -l .` (empty), and `go vet ./...` all pass.
+
+## M2-T5 — Failure injection: OOM and fork bomb
+
+Date: 2026-12-17. Task: prove an OOM job and a pids-limited fork bomb fail
+terminally without affecting a concurrent healthy job, while the worker stays
+alive and no containers leak.
+
+Files added (build tag `integration`):
+
+- `tests/integration/isolation_test.go` — `TestOOMKilled`,
+  `TestForkBombIsolated`, `TestConcurrentJobUnaffected`, plus helpers
+  `isolationImage`, `startIsolationWorker`, `submitIsolationJob`,
+  `assertForkBombReason`, `waitForMetrics`, `assertWorkerAlive`,
+  `stopAndCheckWorker`.
+
+Implementation notes:
+
+- All three tests use `alpine@<multi-arch manifest-list digest>`, pull it once
+  in setup with the explicit deadline, and submit jobs with `max_attempts=1`.
+- OOM job: `memory_mb=64`, `timeout_seconds=30`, argv
+  `awk 'BEGIN{while(1){s=s "xxxxxxxxxxxxxxxx"; a[NR++]=s}}'`.
+  Asserts `failed` + `oom_killed`, `attempts=1`, nil `exit_code`.
+- Fork bomb: `pids_limit=32`, `timeout_seconds=5`, argv
+  `sh -c 'f(){ f | f & }; f; exec sleep 60'`. Asserts `failed` with
+  `timed_out`; `sandbox_error`/`nonzero_exit` are accepted only as daemon
+  cgroup-kill alternates, and the observed run required no alternate.
+- Healthy concurrent path: worker starts with `WORKER_CONCURRENCY=3`; the
+  healthy job (`sh -c 'sleep 1; exit 0'`) is submitted first and confirmed
+  `running` with its attempt-1 container running before the OOM and fork-bomb
+  jobs are submitted. Asserts healthy `succeeded`, `attempts=1`,
+  `exit_code=0`, nil failure reason, non-null `finished_at`; both bombs fail
+  terminally.
+- Worker liveness: each test withholds metrics checks until the terminal state,
+  then fetches `/metrics` on `WORKER_METRICS_ADDR=127.0.0.1:<freePort>` and
+  checks `sandbox_jobs_claimed_total` plus the expected failure-reason labels;
+  the worker process is checked alive with signal 0 before graceful SIGTERM.
+- Cleanup/race check: Worker stderr is checked for `DATA RACE` after SIGTERM
+  awaits exit; `assertNoSandboxContainers(t)` asserts zero
+  `app=sandbox-runner` containers after every test.
+
+No contract change: no edit to `db/migrations/001_init.sql`, HTTP shapes, or
+store signatures. No new dependency; reused M2-T4 integration helpers
+(`buildBinaries`, `startWorker`, `waitForJob`, `freePort`,
+`assertNoSandboxContainers`, `alpineDigest`, `pullImage`, `stopWorker`).
+
+Verification command (exact):
+
+```bash
+docker compose up -d postgres
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+go test -race -count=1 -tags=integration ./tests/integration/ \
+  -run 'TestOOMKilled|TestForkBomb|TestConcurrentJobUnaffected' -v
+```
+
+Observed:
+
+```text
+=== RUN   TestOOMKilled
+--- PASS: TestOOMKilled (25.75s)
+=== RUN   TestForkBombIsolated
+--- PASS: TestForkBombIsolated (20.28s)
+=== RUN   TestConcurrentJobUnaffected
+--- PASS: TestConcurrentJobUnaffected (20.52s)
+PASS
+ok  	sandbox-runner/tests/integration	67.892s
+```
+
+Additional checks:
+
+- `docker ps -aq --filter label=app=sandbox-runner | wc -l` → `0`.
+- `go test -race -count=1 -tags=integration ./...` → all packages pass,
+  including `ok sandbox-runner/tests/integration 89.856s`.
+- `go test -race -count=1 ./...` → all unit packages pass.
+- `go build ./...`, `gofmt -l .` (empty), and `go vet ./...` pass.
+
+## M2-T6 — Production-paranoia review and milestone gate
+
+Date: 2026-12-17. Task: complete the M2 checklist review in
+`docs/reviews/m2-production-paranoia.md`, fix only findings, and run the exact M2-T6
+Verify sequence.
+
+Files touched:
+
+- `docs/reviews/m2-production-paranoia.md` — 23 checklist rows (`pass` /
+  `fixed in working tree (M2-T6, pending commit)` / `accepted risk`).
+- `internal/sandbox/runner.go`, `internal/sandbox/container.go` — bounded Docker call
+  contexts for image inspect and sweep list/remove, plus always-deadlined run context.
+- `internal/sandbox/docker_context_test.go` — regression tests for the Docker-request
+  deadlines.
+- `docs/verification.md` — this entry.
+
+No contract change: `db/migrations/001_init.sql` untouched, no HTTP shape change, no
+exported `internal/store` signature change, no new dependency.
+
+### §0.4 failure-protocol fix: Docker calls without deadlines
+
+Finding during review: `Runner.Run` passed the caller context directly to
+`ImageInspect` before any timeout context existed, and `Runner.Sweep` passed the caller
+context directly to `ContainerList` and `ContainerRemove`. Worker callers supply
+`context.WithoutCancel` for claim-path sweeps and long-lived signal contexts for
+startup/periodic/reclaim sweeps, so a wedged daemon could block those Docker calls
+without a deadline. `ContainerCreate`/`Attach`/`Start`/`Wait` also depended on a
+positive `Spec.Timeout` and had no fallback deadline.
+
+Capture before the fix (new regression tests run against pre-fix
+`runner.go`/`container.go`):
+
+```text
+=== RUN   TestRunImageInspectHasDeadline
+    docker_context_test.go:86: ImageInspect request had no deadline
+--- FAIL: TestRunImageInspectHasDeadline (0.00s)
+=== RUN   TestSweepDockerCallsHaveDeadline
+    docker_context_test.go:116: ContainerList request had no deadline
+--- FAIL: TestSweepDockerCallsHaveDeadline (0.00s)
+FAIL
+FAIL	sandbox-runner/internal/sandbox	0.060s
+PRE_FIX_EXIT=1
+```
+
+Root cause: timeout construction happened after `ImageInspect`, and the sandbox boundary
+trusted callers to supply bounded contexts for the sweep primitives. Fix: added
+`dockerCallContext` (`dockerCallTimeout = 10s`, honoring earlier parent deadlines) and
+used it for `ImageInspect`, `ContainerList`, and `ContainerRemove`; `Run` now always
+derives `runCtx` with a deadline (`spec.Timeout`, falling back to `maxRunTimeout = 1h`
+only for non-positive specs) before create/attach/start/wait. Cleanup contexts were
+already bounded by `cleanupContext`. No sleep, timeout increase, or retry was added.
+
+After the fix:
+
+```text
+go test -race -count=1 ./internal/sandbox/ \
+  -run 'TestRunImageInspectHasDeadline|TestSweepDockerCallsHaveDeadline' -v
+  --- PASS: TestRunImageInspectHasDeadline (0.01s)
+  --- PASS: TestSweepDockerCallsHaveDeadline (0.00s)
+  ok  	sandbox-runner/internal/sandbox	1.048s
+
+go test -race -count=10 ./internal/sandbox/ \
+  -run 'TestRunImageInspectHasDeadline|TestSweepDockerCallsHaveDeadline'
+  ok  	sandbox-runner/internal/sandbox	1.114s
+```
+
+### EXPLAIN evidence (20,000 queued + 2,000 expired leased rows, inside BEGIN/ROLLBACK)
+
+```text
+=== CLAIM (ClaimJobs) ===
+Index Scan using jobs_claim_idx on jobs
+  Filter: ((attempts < max_attempts) AND (status = 'queued'::text))
+  (no Seq Scan on jobs)
+
+=== RECLAIM (ReclaimExpired) ===
+Index Scan using jobs_lease_expiry_idx on jobs
+  Index Cond: (lease_expires_at < now())
+  Filter: (status = ANY ('{leased,running}'::text[]))
+  (no Seq Scan on jobs)
+```
+
+### Exact M2-T6 Verify
+
+```bash
+docker compose up -d
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+export S3_ENDPOINT='http://localhost:9000' S3_ACCESS_KEY=minioadmin S3_SECRET_KEY=minioadmin
+go test -race -count=1 ./...
+go test -race -count=1 -tags=integration ./...
+test -z "$(gofmt -l .)" && go vet ./...
+docker ps -a --filter label=app=sandbox-runner
+```
+
+Observed (all exit 0):
+
+```text
+docker compose up -d
+  minio healthy; postgres healthy; createbuckets started/exited 0
+
+go test -race -count=1 ./...
+  ok sandbox-runner/internal/api      3.131s
+  ok sandbox-runner/internal/config   1.022s
+  ok sandbox-runner/internal/ids      1.024s
+  ok sandbox-runner/internal/sandbox  1.388s
+  ok sandbox-runner/internal/store    2.570s
+  ok sandbox-runner/internal/worker   3.387s
+
+go test -race -count=1 -tags=integration ./...
+  ok sandbox-runner/internal/api      3.155s
+  ok sandbox-runner/internal/config   1.027s
+  ok sandbox-runner/internal/ids      1.027s
+  ok sandbox-runner/internal/objstore 1.268s
+  ok sandbox-runner/internal/sandbox  1.417s
+  ok sandbox-runner/internal/store    2.733s
+  ok sandbox-runner/internal/worker   3.244s
+  ok sandbox-runner/tests/integration 91.289s
+
+test -z "$(gofmt -l .)" && go vet ./...
+  exit 0 (empty gofmt output)
+
+docker ps -a --filter label=app=sandbox-runner
+  CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES
+  (zero container rows)
+```
+
+Milestone gate: review file has no open `fail` rows (21 pass, 1 fixed in working tree
+pending commit, 1 accepted risk deferred to M3-T4); unit, integration, lint, and
+container-residue checks are green. Milestone 2 reported for review.

@@ -61,7 +61,9 @@ type dockerContainers struct {
 }
 
 func (d dockerContainers) ListContainers(ctx context.Context) ([]ContainerRef, error) {
-	listed, err := d.cli.ContainerList(ctx, client.ContainerListOptions{
+	callCtx, cancel := dockerCallContext(ctx)
+	defer cancel()
+	listed, err := d.cli.ContainerList(callCtx, client.ContainerListOptions{
 		All:     true,
 		Filters: client.Filters{}.Add("label", labelApp+"="+appName),
 	})
@@ -89,7 +91,9 @@ func (d dockerContainers) ListContainers(ctx context.Context) ([]ContainerRef, e
 }
 
 func (d dockerContainers) RemoveContainer(ctx context.Context, id string) error {
-	if _, err := d.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true}); err != nil {
+	callCtx, cancel := dockerCallContext(ctx)
+	defer cancel()
+	if _, err := d.cli.ContainerRemove(callCtx, id, client.ContainerRemoveOptions{Force: true}); err != nil {
 		return err
 	}
 	return nil
