@@ -21,7 +21,26 @@ const (
 	defaultLogUploadTimeout  = 10 * time.Second
 	defaultWorkerPoll        = 1 * time.Second
 	defaultWorkerConcurrency = 1
+	defaultS3Bucket          = "sandbox-logs"
+	defaultS3Region          = "us-east-1"
+	defaultLogPresignTTL     = 5 * time.Minute
 )
+
+// S3Config is the object-store configuration shared by the API and worker. An
+// empty Endpoint disables log storage; the other fields are then ignored.
+type S3Config struct {
+	Endpoint  string
+	AccessKey string
+	SecretKey string
+	Bucket    string
+	Region    string
+	UseSSL    bool
+}
+
+// Enabled reports whether object storage is configured.
+func (c S3Config) Enabled() bool {
+	return c.Endpoint != ""
+}
 
 // Config is the API configuration. DatabaseURL is required and must never be
 // logged.
@@ -30,6 +49,8 @@ type Config struct {
 	ListenAddr           string
 	MetricsAddr          string
 	AllowedImagePrefixes []string
+	S3                   S3Config
+	LogPresignTTL        time.Duration
 }
 
 // WorkerConfig is the worker configuration. DatabaseURL is required and must
@@ -46,6 +67,7 @@ type WorkerConfig struct {
 	WorkerPollInterval time.Duration
 	WorkerConcurrency  int
 	WorkerMetricsAddr  string
+	S3                 S3Config
 }
 
 // DatabaseURL returns the required database connection string.
@@ -64,11 +86,24 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	s3cfg, err := loadS3()
+	if err != nil {
+		return Config{}, err
+	}
+	presignTTL, err := getduration("LOG_PRESIGN_TTL", defaultLogPresignTTL)
+	if err != nil {
+		return Config{}, err
+	}
+	if presignTTL <= 0 {
+		return Config{}, fmt.Errorf("LOG_PRESIGN_TTL must be positive, got %s", presignTTL)
+	}
 	return Config{
 		DatabaseURL:          dsn,
 		ListenAddr:           getenv("LISTEN_ADDR", defaultListenAddr),
 		MetricsAddr:          getenv("METRICS_ADDR", defaultMetricsAddr),
 		AllowedImagePrefixes: splitList(os.Getenv("ALLOWED_IMAGE_PREFIXES")),
+		S3:                   s3cfg,
+		LogPresignTTL:        presignTTL,
 	}, nil
 }
 
@@ -83,6 +118,11 @@ func LoadWorker() (WorkerConfig, error) {
 		DatabaseURL:       dsn,
 		WorkerMetricsAddr: getenv("WORKER_METRICS_ADDR", defaultWorkerMetrics),
 	}
+	s3cfg, err := loadS3()
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+	cfg.S3 = s3cfg
 
 	durations := []struct {
 		name   string
@@ -121,6 +161,47 @@ func getenv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// loadS3 reads S3 configuration. An empty S3_ENDPOINT disables object storage.
+// When enabled, credentials are required; the bucket and region have local
+// defaults and TLS follows S3_USE_SSL for bare host:port endpoints.
+func loadS3() (S3Config, error) {
+	endpoint := strings.TrimSpace(os.Getenv("S3_ENDPOINT"))
+	useSSL, err := getbool("S3_USE_SSL", false)
+	if err != nil {
+		return S3Config{}, err
+	}
+	if endpoint == "" {
+		return S3Config{}, nil
+	}
+	cfg := S3Config{
+		Endpoint:  endpoint,
+		AccessKey: os.Getenv("S3_ACCESS_KEY"),
+		SecretKey: os.Getenv("S3_SECRET_KEY"),
+		Bucket:    getenv("S3_BUCKET", defaultS3Bucket),
+		Region:    getenv("S3_REGION", defaultS3Region),
+		UseSSL:    useSSL,
+	}
+	if cfg.AccessKey == "" {
+		return S3Config{}, errors.New("S3_ACCESS_KEY is required when S3_ENDPOINT is set")
+	}
+	if cfg.SecretKey == "" {
+		return S3Config{}, errors.New("S3_SECRET_KEY is required when S3_ENDPOINT is set")
+	}
+	return cfg, nil
+}
+
+func getbool(key string, fallback bool) (bool, error) {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", key, err)
+	}
+	return parsed, nil
 }
 
 func getduration(key string, fallback time.Duration) (time.Duration, error) {

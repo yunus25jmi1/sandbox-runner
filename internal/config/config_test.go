@@ -8,6 +8,74 @@ import (
 	"sandbox-runner/internal/config"
 )
 
+func clearS3Env(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"S3_ENDPOINT", "S3_ACCESS_KEY", "S3_SECRET_KEY",
+		"S3_BUCKET", "S3_REGION", "S3_USE_SSL", "LOG_PRESIGN_TTL",
+	} {
+		t.Setenv(key, "")
+	}
+}
+
+func TestS3ConfigDefaultsAndValidation(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example/db")
+	clearS3Env(t)
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.S3.Enabled() {
+		t.Errorf("S3.Enabled() = true with empty endpoint, want false")
+	}
+	if cfg.LogPresignTTL != 5*time.Minute {
+		t.Errorf("LogPresignTTL = %s, want 5m", cfg.LogPresignTTL)
+	}
+
+	t.Setenv("S3_ENDPOINT", "http://localhost:9000")
+	t.Setenv("S3_ACCESS_KEY", "access")
+	t.Setenv("S3_SECRET_KEY", "secret")
+	t.Setenv("S3_USE_SSL", "true")
+	t.Setenv("LOG_PRESIGN_TTL", "2m")
+	cfg, err = config.Load()
+	if err != nil {
+		t.Fatalf("Load() enabled S3 error = %v", err)
+	}
+	if !cfg.S3.Enabled() || cfg.S3.Endpoint != "http://localhost:9000" ||
+		cfg.S3.AccessKey != "access" || cfg.S3.SecretKey != "secret" ||
+		cfg.S3.Bucket != "sandbox-logs" || cfg.S3.Region != "us-east-1" ||
+		!cfg.S3.UseSSL {
+		t.Errorf("S3 config = %+v", cfg.S3)
+	}
+	if cfg.LogPresignTTL != 2*time.Minute {
+		t.Errorf("LogPresignTTL = %s, want 2m", cfg.LogPresignTTL)
+	}
+
+	workerCfg, err := config.LoadWorker()
+	if err != nil {
+		t.Fatalf("LoadWorker() enabled S3 error = %v", err)
+	}
+	if workerCfg.S3 != cfg.S3 {
+		t.Errorf("LoadWorker S3 = %+v, want %+v", workerCfg.S3, cfg.S3)
+	}
+
+	t.Setenv("S3_ACCESS_KEY", "")
+	if _, err := config.Load(); err == nil || !strings.Contains(err.Error(), "S3_ACCESS_KEY") {
+		t.Fatalf("Load() missing access key error = %v, want S3_ACCESS_KEY", err)
+	}
+	t.Setenv("S3_ACCESS_KEY", "access")
+	t.Setenv("S3_USE_SSL", "not-a-bool")
+	if _, err := config.LoadWorker(); err == nil || !strings.Contains(err.Error(), "S3_USE_SSL") {
+		t.Fatalf("LoadWorker() invalid S3_USE_SSL error = %v, want S3_USE_SSL", err)
+	}
+	t.Setenv("S3_USE_SSL", "false")
+	t.Setenv("LOG_PRESIGN_TTL", "0s")
+	if _, err := config.Load(); err == nil || !strings.Contains(err.Error(), "LOG_PRESIGN_TTL") {
+		t.Fatalf("Load() zero LOG_PRESIGN_TTL error = %v, want LOG_PRESIGN_TTL", err)
+	}
+}
+
 func TestDatabaseURLRequiresValue(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
 	if _, err := config.DatabaseURL(); err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
@@ -22,6 +90,7 @@ func TestDatabaseURLRequiresValue(t *testing.T) {
 
 func TestLoadIgnoresWorkerOnlyEnvironment(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://example/db")
+	clearS3Env(t)
 	t.Setenv("LISTEN_ADDR", "127.0.0.1:18080")
 	t.Setenv("METRICS_ADDR", "127.0.0.1:19090")
 	t.Setenv("ALLOWED_IMAGE_PREFIXES", "alpine, ghcr.io/example")
@@ -48,6 +117,7 @@ func TestLoadIgnoresWorkerOnlyEnvironment(t *testing.T) {
 
 func TestLoadWorkerDefaultsAndValidation(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://example/db")
+	clearS3Env(t)
 	for _, key := range []string{
 		"LEASE_TTL", "HEARTBEAT_INTERVAL", "RECLAIM_INTERVAL", "SWEEP_INTERVAL",
 		"LOG_UPLOAD_TIMEOUT", "WORKER_POLL_INTERVAL", "WORKER_CONCURRENCY", "WORKER_METRICS_ADDR",

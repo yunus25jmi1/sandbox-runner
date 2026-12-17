@@ -736,3 +736,187 @@ Failure-protocol fix recorded during this pass:
   scratch database. No sleep or timeout adjustment was added. Scratch DBs are
   force-dropped after each package's tests; `go test ./...` remained green on the
   next full run.
+
+## M2-T3 — Object storage and real log endpoints
+
+Date: 2026-12-17. Task: object storage client, MinIO compose services, S3 config,
+presigned 302 log endpoint, and worker log upload with timeout/failure handling.
+
+Contract-change protocol (§0.3) — log endpoint shape and config/env names:
+
+```text
+# Readers of log fields/codes (docs/spec.md was updated in this task):
+docs/spec.md:164  logs_not_ready -> "No log object exists or log storage is not configured"
+docs/spec.md:180  GET /logs: 409 if log_object_key is null or no presigner is configured
+docs/spec.md:182  302 Location: presigned GET URL (default 5m, LOG_PRESIGN_TTL)
+docs/spec.md:306  review decision 3 updated to the M2 behavior
+internal/api/server.go: LogPresigner + WithLogPresigner
+internal/api/logs.go: 409 logs_not_ready / 302 Location / 500 on presign error
+cmd/api/main.go: injects objstore client when S3_ENDPOINT is set
+
+# Schema untouched: db/ has no changes; 001_init.sql not edited.
+# benchmark/k6 directory does not exist yet (arrives M3-T6); no logs reference.
+# Env names are single-sourced in .env.example, config.go, Makefile, docs/spec.md:
+S3_ENDPOINT S3_ACCESS_KEY S3_SECRET_KEY S3_BUCKET S3_REGION S3_USE_SSL
+LOG_PRESIGN_TTL
+```
+
+Implementation summary:
+
+- `internal/objstore/s3.go`: minio-go v7.4.1 path-style client;
+  `PutLog(ctx, key, io.Reader, size)` and `PresignGet(ctx, key, ttl)`; endpoint
+  accepts bare `host:port` or http(s) URL; errors wrapped; canonical key
+  `logs/{tenant_id}/{job_id}.log`.
+- `internal/config`: S3 settings shared by API and worker; empty `S3_ENDPOINT`
+  disables object storage; credentials required when enabled; bucket
+  `sandbox-logs`, region `us-east-1`, `S3_USE_SSL=false`, `LOG_PRESIGN_TTL=5m`.
+- `internal/api`: optional `LogPresigner` injected through `WithLogPresigner`;
+  `GET /v1/jobs/{id}/logs` returns `302` with `Location` when both presigner and
+  `log_object_key` exist, `409 logs_not_ready` otherwise, `500` on presign error.
+- `internal/worker`: optional one-method `LogSink`; uploads captured log bytes
+  with a `LOG_UPLOAD_TIMEOUT` context **before** `CompleteJob` and stops the
+  heartbeat only after `CompleteJob`; upload failure logs at Warn and completes
+  the job with a null log key; heartbeat loss during upload discards the result.
+- `docker-compose.yml`: MinIO + idempotent `createbuckets` + `miniodata` volume.
+- `Makefile`: `integration` target starts Postgres/MinIO, ensures the bucket, and
+  runs `go test -race -count=1 -tags=integration ./...`.
+
+Verification commands (compose up with MinIO):
+
+```bash
+docker compose up -d
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+export S3_ENDPOINT='http://localhost:9000' S3_ACCESS_KEY=minioadmin S3_SECRET_KEY=minioadmin
+go test -race -count=1 ./internal/objstore/ ./internal/api/
+go test -race -count=1 -tags=integration ./internal/objstore/
+make integration
+go test -race -count=1 ./...
+test -z "$(gofmt -l .)" && go vet ./...
+```
+
+Observed:
+
+- `go test -race -count=1 ./internal/objstore/ ./internal/api/` → exit 0:
+  `ok sandbox-runner/internal/api 3.772s`; objstore has no non-tagged test files.
+- `go test -race -count=1 -tags=integration ./internal/objstore/` → exit 0:
+  `ok sandbox-runner/internal/objstore 1.225s`. Tests include `TestLogKey`,
+  `TestNewRejectsInvalidConfig` (5/5 invalid configs), `TestPutLogPresignRoundTrip`
+  (payload byte-for-byte via plain `http.Get` of presigned URL), and
+  `TestLogsEndpointRedirectsToMinIO` (real API 302 Location fetched from MinIO
+  and body matched). Without `S3_ENDPOINT`, the two MinIO tests report SKIP and
+  the package passes.
+- `make integration` → exit 0; `createbuckets` created bucket and exited 0;
+  all packages passed, including `ok sandbox-runner/internal/objstore 1.279s`.
+- Full suite with `-tags=integration` and S3 env → 219 PASS entries, 0 FAIL,
+  0 SKIP; `ok` for `internal/api`, `config`, `ids`, `objstore`, `sandbox`,
+  `store`, `worker`.
+- New targeted tests: `TestWorkerUploadsLogs` (key/bytes/truncated/body),
+  `TestWorkerUploadFailureStillSucceeds` (succeeded + exit 0 + null log key),
+  `TestWorkerLogUploadTimeout` (upload bounded, job still succeeds),
+  `TestWorkerHeartbeatStaysAliveDuringUpload` (lease advances while upload is
+  blocked, completion after release), `TestGetJobLogsPresigned` (302 path, no
+  log key → 409, no presigner → 409, presign error → 500),
+  `TestS3ConfigDefaultsAndValidation`, and objstore integration tests above.
+  `-count=10` targeted worker and API upload tests passed under `-race`.
+- `gofmt -l .` empty and `go vet ./...` passed.
+
+Recorded deviations:
+
+- Upstream `minio/minio` and `minio/mc` Docker Hub repositories were removed in
+  September 2026 (pull returns repository does not exist; Quay anonymous pull is
+  unauthorized). Compose pins `bitnamilegacy/minio:2025.7.23-debian-12-r5`, a
+  mirror carrying the MinIO server release and `mc` (`DEVELOPMENT.2025-07-21`)
+  in one image, with `minio server /data` and an idempotent `mc mb
+  --ignore-existing local/sandbox-logs` one-shot. `S3_ENDPOINT` semantics are
+  unchanged and production M3 still targets OCI Object Storage.
+- No edits to `db/migrations/001_init.sql`, store signatures, or job response
+  DTO shape. `api.New` gained variadic `Option` values; existing call sites
+  remain source-compatible.
+
+## M2-T4 — Failure injection: SIGKILL of Worker 1
+
+Date: 2026-12-17. Task: end-to-end proof that a SIGKILLed worker's expired lease
+is reclaimed, its orphaned container is swept before the new attempt starts, and
+the retried job succeeds.
+
+Files added (build tag `integration`):
+
+- `tests/integration/helpers_test.go` — `TestMain` scratch database (so real
+  worker binaries never claim fixtures from other packages), `buildBinaries(t)`
+  (`go build -race` for `cmd/api` and `cmd/worker` into `t.TempDir()`),
+  `startWorker(t, env...)` returning `*exec.Cmd` + race-safe stderr buffer,
+  `waitForJob(t, store, id, predicate)` with a 30s deadline, `freePort()`,
+  `assertNoSandboxContainers(t)`, `alpineDigest(t)` resolving the multi-arch
+  manifest-list digest once via
+  `docker buildx imagetools inspect --format '{{.Manifest.Digest}}' alpine:3.20`,
+  `pullImage(t, ref)` with a 2-minute setup deadline, and a Docker event
+  collector for container create/start/destroy ordering.
+- `tests/integration/lease_failover_test.go` — `TestWorkerSIGKILLLeaseFailover`.
+
+Implementation notes:
+
+- Both workers run with `LEASE_TTL=2s`, `HEARTBEAT_INTERVAL=500ms`,
+  `RECLAIM_INTERVAL=500ms`, `SWEEP_INTERVAL=500ms`,
+  `WORKER_POLL_INTERVAL=100ms`, `WORKER_METRICS_ADDR=127.0.0.1:0`,
+  `S3_ENDPOINT=` and `DATABASE_URL` pointing at the integration scratch database.
+- Job: `alpine@<manifest-list digest>`, argv `sh -c 'sleep 5'`,
+  `max_attempts=2`, timeout 30s; image is pulled before the test starts.
+- Pass 1 polls the job row until `running`/`attempts=1`, then waits for the
+  attempt-1 container to reach Docker state `running`; no sleeps.
+- Pass 2 sends `syscall.SIGKILL` and waits for Worker 1; the attempt-1 container
+  is confirmed still present as an orphan.
+- Pass 3-4 starts Worker 2, polls for `running`/`attempts=2`, checks attempt 1
+  is gone, then polls for `succeeded` with `exit_code=0`, non-null
+  `finished_at`, nil `failure_reason`.
+- Pass 5 uses Docker events to assert the attempt-1 `destroy` event precedes the
+  attempt-2 `create` event. Keeping other jobs' containers is covered by the
+  existing `internal/worker/TestWorkerClaimPathSweep` unit test; this integration
+  proof intentionally uses one job per Scope.
+- Pass 6 stops Worker 2 with SIGTERM, waits for exit, asserts its stderr has no
+  `DATA RACE`, and asserts zero `app=sandbox-runner` containers remain.
+- `resolveDockerHost()` in `TestMain` resolves the active Docker CLI context
+  when `DOCKER_HOST` is unset, because `client.FromEnv` only reads `DOCKER_HOST`
+  while `docker context` (Colima on this host) selects the socket.
+
+No contract change: no edit to `db/migrations/001_init.sql`, HTTP shapes, or
+store signatures. No new dependency.
+
+Verification command (exact):
+
+```bash
+docker compose up -d postgres
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+go test -race -count=1 -tags=integration ./tests/integration/ \
+  -run TestWorkerSIGKILLLeaseFailover -v
+```
+
+Observed (three consecutive `-count=1` runs, exit 0 each):
+
+```text
+=== RUN   TestWorkerSIGKILLLeaseFailover
+--- PASS: TestWorkerSIGKILLLeaseFailover (32.58s)
+PASS
+ok  	sandbox-runner/tests/integration	33.921s
+
+=== RUN   TestWorkerSIGKILLLeaseFailover
+--- PASS: TestWorkerSIGKILLLeaseFailover (31.58s)
+PASS
+ok  	sandbox-runner/tests/integration	32.872s
+
+=== RUN   TestWorkerSIGKILLLeaseFailover
+--- PASS: TestWorkerSIGKILLLeaseFailover (31.22s)
+PASS
+ok  	sandbox-runner/tests/integration	32.604s
+
+docker ps -aq --filter label=app=sandbox-runner | wc -l
+0
+```
+
+Additional checks:
+
+- `go test -race -count=1 ./...` → all packages pass (`tests/integration` is
+  ignored without the integration tag).
+- `go test -race -count=1 -tags=integration ./...` → all packages pass,
+  including `ok sandbox-runner/tests/integration 33.324s`; existing worker
+  claim-path keep predicate test remains green.
+- `go build ./...`, `gofmt -l .` (empty), and `go vet ./...` all pass.

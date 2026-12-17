@@ -91,3 +91,122 @@ go build ./... && go vet ./... && test -z "$(gofmt -l .)"
   - `internal/store/main_test.go`
 - **Test files touched:** 7
 - **Documentation updated:** `docs/spec.md`, `docs/verification.md`, `metrics.md`
+
+## Entry 2 — 2026-12-17: M2-T3 object storage and real log endpoints
+
+### Summary
+
+| Metric | Result |
+|---|---:|
+| M2-T3 scope items delivered | 10 / 10 files in the task plan |
+| New files added | 2 (`internal/objstore/s3.go`, `s3_test.go`) |
+| Modified tracked files | 15 |
+| Total files changed or added | 17 |
+| Lines added (tracked + new files) | 1,147 |
+| Lines removed | 28 |
+| Net lines added | 1,119 |
+| New pin dependency | 1 (`github.com/minio/minio-go/v7@v7.4.1`) |
+| New S3/config env vars | 7 (plus `LOG_UPLOAD_TIMEOUT` wired into worker) |
+| Compose services added | 2 (`minio`, `createbuckets`) |
+| Compose volumes added | 1 (`miniodata`) |
+| New test functions | 10 |
+| New test PASS entries | 18 |
+| Full suite with `-tags=integration` + S3 | 219 PASS, 0 FAIL, 0 SKIP |
+| Packages passing | 7 / 7 test packages |
+| MinIO object round-trip | 1 / 1 byte-for-byte via plain `http.Get` |
+| End-to-end API 302 → MinIO body match | 1 / 1 |
+| Worker upload scenarios tested | 4 / 4 (success, failure, timeout, heartbeat alive) |
+| Logs endpoint outcomes tested | 5 / 5 (302, 409 no key, 409 no presigner, 404, 500) |
+| Targeted `-count=10 -race` runs | 10 / 10 passed (worker + API log tests) |
+
+### Delivered engineering
+
+| Area | Engineering solution | Numerical outcome |
+|---|---|---|
+| Object store | New `internal/objstore` path-style minio-go client with `PutLog` and `PresignGet`, canonical `logs/{tenant}/{job}.log` key | 1 client package, 2 public methods, wrapped errors |
+| Local S3 stand-in | Compose `minio` + one-shot idempotent `createbuckets` using pinned mirror image | 1 bucket created; one-shot exit 0; server healthy |
+| Configuration | Shared `S3Config` for API/worker; empty `S3_ENDPOINT` disables storage; bucket/region/TLS/presign defaults | 7 env vars parsed; 5 invalid-config cases rejected in tests |
+| API log endpoint | Optional `LogPresigner`; `302 Location` presigned URL when key + presigner exist, else `409 logs_not_ready` | 3 success/error presign subtests + real MinIO redirect test |
+| Worker upload | Optional one-method `LogSink`; upload bounded by `LOG_UPLOAD_TIMEOUT` while heartbeat alive, stop heartbeat after `CompleteJob` | 4 upload scenarios; failed/timeout upload still yields `succeeded` with null log key |
+| Failure isolation | Upload error logged at Warn, never fails job; heartbeat loss during upload discards result | 1 failure path + 1 timeout path + 1 heartbeat-advance regression test |
+| Integration target | `make integration` starts Postgres/MinIO, ensures bucket, runs tagged suite with S3 defaults | 1 command → full integration suite green |
+
+### Verification snapshot
+
+```text
+docker compose up -d
+  postgres healthy, minio healthy, createbuckets exited 0
+
+go test -race -count=1 ./internal/objstore/ ./internal/api/
+  ok sandbox-runner/internal/api
+
+go test -race -count=1 -tags=integration ./internal/objstore/
+  ok sandbox-runner/internal/objstore (TestLogKey, TestNewRejectsInvalidConfig,
+     TestPutLogPresignRoundTrip, TestLogsEndpointRedirectsToMinIO)
+
+make integration
+  all 7 test packages passed; objstore round-trip + 302 test passed
+
+go test -race -count=1 -tags=integration ./...   # with S3_ENDPOINT set
+  219 PASS entries, 0 FAIL, 0 SKIP
+
+test -z "$(gofmt -l .)" && go vet ./...
+  exit 0
+```
+
+### Deviations recorded
+
+- Upstream `minio/minio` and `minio/mc` Docker Hub images were withdrawn in
+  September 2026; compose pins `bitnamilegacy/minio:2025.7.23-debian-12-r5`
+  (server + `mc`) as the dev stand-in. `S3_ENDPOINT` and the S3 API contract are
+  unchanged; M3 production storage remains OCI Object Storage.
+- No schema edits (`db/` untouched), no store signature changes, and no job DTO
+  changes. `api.New` accepts variadic options; existing callers stay compatible.
+
+## Entry 3 — 2026-12-17: M2-T4 SIGKILL lease failover proof
+
+### Summary
+
+| Metric | Result |
+|---|---:|
+| Files added | 2 (`tests/integration/helpers_test.go`, `lease_failover_test.go`) |
+| Lines added | 650 |
+| Test functions added | 1 (`TestWorkerSIGKILLLeaseFailover`) |
+| Integration helpers added | 9 (`buildBinaries`, `startWorker`, `waitForJob`, `freePort`, `assertNoSandboxContainers`, `alpineDigest`, `pullImage`, Docker event collector, scratch `TestMain`) |
+| Consecutive `-count=1 -race` runs passed | 3 / 3 |
+| Pass durations | 32.58s, 31.58s, 31.22s |
+| Attempts executed for the single job | 2 (attempt 1 SIGKILLed, attempt 2 succeeded) |
+| Containers left after runs | 0 |
+| `DATA RACE` reports in Worker 2 stderr | 0 |
+| Full tagged package suite | all packages pass |
+
+### Delivered engineering
+
+| Area | Engineering solution | Numerical outcome |
+|---|---|---|
+| Binary harness | Builds `api` and `worker` with `go build -race` into `t.TempDir()` | 2 race-enabled binaries per test |
+| Process harness | `startWorker` launches worker with explicit env + stderr buffer; SIGKILL for Worker 1, SIGTERM drain for Worker 2 | 1 SIGKILL, 1 graceful stop |
+| Polling | Store job predicates and Docker container/event conditions polled with hard 30s deadlines; no sleeps | 0 sleeps |
+| Image pinning | Resolves `alpine:3.20` multi-arch manifest-list digest via `docker buildx imagetools inspect`; pulls once before test | 1 digest resolved, 1 image pull |
+| Lifecycle assertion | Docker event stream proves attempt-1 destroy precedes attempt-2 create; DB proves `running/attempts=2` then `succeeded/exit_code=0/finished_at` | 1 ordering assertion, 1 terminal state |
+| Isolation from parallel packages | Integration `TestMain` creates its own scratch database | 1 scratch DB created/dropped |
+| Cleanup proof | `assertNoSandboxContainers` after Worker 2 exits | 0 containers |
+
+### Verification snapshot
+
+```text
+go test -race -count=1 -tags=integration ./tests/integration/ \
+  -run TestWorkerSIGKILLLeaseFailover -v
+  run 1: PASS (32.58s)
+  run 2: PASS (31.58s)
+  run 3: PASS (31.22s)
+
+go test -race -count=1 ./...
+  all 7 unit packages pass
+
+go test -race -count=1 -tags=integration ./...
+  all packages pass, including tests/integration (33.324s)
+
+go build ./... && test -z "$(gofmt -l .)" && go vet ./...
+  exit 0
+```

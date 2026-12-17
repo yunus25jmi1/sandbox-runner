@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sandbox-runner/internal/config"
+	"sandbox-runner/internal/objstore"
 	"sandbox-runner/internal/sandbox"
 	"sandbox-runner/internal/store"
 	"sandbox-runner/internal/worker"
@@ -62,6 +63,22 @@ func run(logger *slog.Logger) error {
 		workerID = hostname + ":" + strconv.Itoa(os.Getpid())
 	}
 
+	var sink worker.LogSink
+	if cfg.S3.Enabled() {
+		client, err := objstore.New(objstore.Config{
+			Endpoint:  cfg.S3.Endpoint,
+			AccessKey: cfg.S3.AccessKey,
+			SecretKey: cfg.S3.SecretKey,
+			Bucket:    cfg.S3.Bucket,
+			Region:    cfg.S3.Region,
+			UseSSL:    cfg.S3.UseSSL,
+		})
+		if err != nil {
+			return fmt.Errorf("create object store client: %w", err)
+		}
+		sink = client
+	}
+
 	w, err := worker.New(st, runner, worker.Config{
 		WorkerID:          workerID,
 		Concurrency:       cfg.WorkerConcurrency,
@@ -70,6 +87,8 @@ func run(logger *slog.Logger) error {
 		ReclaimInterval:   cfg.ReclaimInterval,
 		SweepInterval:     cfg.SweepInterval,
 		PollInterval:      cfg.WorkerPollInterval,
+		LogUploadTimeout:  cfg.LogUploadTimeout,
+		LogSink:           sink,
 	}, logger)
 	if err != nil {
 		return fmt.Errorf("create worker: %w", err)

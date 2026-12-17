@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -438,6 +440,198 @@ func TestWorkerCompletion(t *testing.T) {
 				t.Fatalf("Run spec attempt = %d, want 1", spec.Attempt)
 			}
 		})
+	}
+}
+
+type sinkCall struct {
+	key  string
+	body []byte
+	size int64
+}
+
+// fakeLogSink records PutLog calls and can fail, block until released, or wait
+// for the upload context deadline.
+type fakeLogSink struct {
+	mu    sync.Mutex
+	calls []sinkCall
+	err   error
+	block chan struct{}
+}
+
+func (s *fakeLogSink) PutLog(ctx context.Context, key string, r io.Reader, size int64) error {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.calls = append(s.calls, sinkCall{key: key, body: body, size: size})
+	block := s.block
+	putErr := s.err
+	s.mu.Unlock()
+
+	if putErr != nil {
+		return putErr
+	}
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (s *fakeLogSink) snapshot() []sinkCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]sinkCall(nil), s.calls...)
+}
+
+func TestWorkerUploadsLogs(t *testing.T) {
+	st := testutil.NewDB(t)
+	jobID := testutil.SeedJobs(t, 1)[0]
+	body := []byte("hello from the sandbox\n")
+
+	sink := &fakeLogSink{}
+	runner := newFakeRunner(sandbox.Result{
+		ExitCode: 0,
+		Log: sandbox.LogResult{
+			Bytes:     body,
+			Truncated: true,
+			Total:     128,
+		},
+	})
+	cfg := testWorkerConfig()
+	cfg.LogSink = sink
+	cfg.LogUploadTimeout = time.Second
+
+	w := newTestWorker(t, st, runner, cfg)
+	h := startWorker(t, w)
+	job := waitJobStatus(t, st, jobID, "succeeded")
+	h.cancel()
+	h.wait(t)
+
+	wantKey := "logs/" + job.TenantID + "/" + job.ID + ".log"
+	if job.LogObjectKey == nil || *job.LogObjectKey != wantKey {
+		t.Fatalf("log_object_key = %v, want %q", job.LogObjectKey, wantKey)
+	}
+	if job.LogBytes == nil || *job.LogBytes != int64(len(body)) {
+		t.Fatalf("log_bytes = %v, want %d", job.LogBytes, len(body))
+	}
+	if !job.LogTruncated {
+		t.Fatal("log_truncated = false, want true")
+	}
+
+	calls := sink.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("PutLog calls = %d, want 1", len(calls))
+	}
+	if calls[0].key != wantKey || calls[0].size != int64(len(body)) ||
+		!bytes.Equal(calls[0].body, body) {
+		t.Fatalf("PutLog call = %+v, want key %q size %d body %q",
+			calls[0], wantKey, len(body), body)
+	}
+}
+
+func TestWorkerUploadFailureStillSucceeds(t *testing.T) {
+	st := testutil.NewDB(t)
+	jobID := testutil.SeedJobs(t, 1)[0]
+
+	sink := &fakeLogSink{err: errors.New("object store unavailable")}
+	runner := newFakeRunner(sandbox.Result{
+		ExitCode: 0,
+		Log:      sandbox.LogResult{Bytes: []byte("lost log\n"), Total: 9},
+	})
+	cfg := testWorkerConfig()
+	cfg.LogSink = sink
+	cfg.LogUploadTimeout = time.Second
+
+	w := newTestWorker(t, st, runner, cfg)
+	h := startWorker(t, w)
+	job := waitJobStatus(t, st, jobID, "succeeded")
+	h.cancel()
+	h.wait(t)
+
+	if job.ExitCode == nil || *job.ExitCode != 0 {
+		t.Fatalf("exit_code = %v, want 0", job.ExitCode)
+	}
+	if job.LogObjectKey != nil || job.LogBytes != nil || job.LogTruncated {
+		t.Fatalf("log fields = (%v, %v, %v), want all unset",
+			job.LogObjectKey, job.LogBytes, job.LogTruncated)
+	}
+	if calls := sink.snapshot(); len(calls) != 1 {
+		t.Fatalf("PutLog calls = %d, want 1", len(calls))
+	}
+}
+
+func TestWorkerLogUploadTimeout(t *testing.T) {
+	st := testutil.NewDB(t)
+	jobID := testutil.SeedJobs(t, 1)[0]
+
+	// A sink that never releases is bounded by LOG_UPLOAD_TIMEOUT; the job
+	// still completes, with no log key.
+	sink := &fakeLogSink{block: make(chan struct{})}
+	runner := newFakeRunner(sandbox.Result{
+		ExitCode: 0,
+		Log:      sandbox.LogResult{Bytes: []byte("slow log\n"), Total: 9},
+	})
+	cfg := testWorkerConfig()
+	cfg.LogSink = sink
+	cfg.LogUploadTimeout = 50 * time.Millisecond
+
+	w := newTestWorker(t, st, runner, cfg)
+	h := startWorker(t, w)
+	job := waitJobStatus(t, st, jobID, "succeeded")
+	h.cancel()
+	h.wait(t)
+
+	if job.LogObjectKey != nil || job.LogBytes != nil {
+		t.Fatalf("log fields = (%v, %v), want nil after upload timeout",
+			job.LogObjectKey, job.LogBytes)
+	}
+	if calls := sink.snapshot(); len(calls) != 1 {
+		t.Fatalf("PutLog calls = %d, want 1", len(calls))
+	}
+}
+
+func TestWorkerHeartbeatStaysAliveDuringUpload(t *testing.T) {
+	st := testutil.NewDB(t)
+	jobID := testutil.SeedJobs(t, 1)[0]
+
+	sink := &fakeLogSink{block: make(chan struct{})}
+	runner := newFakeRunner(sandbox.Result{ExitCode: 0})
+	cfg := testWorkerConfig()
+	cfg.HeartbeatInterval = 15 * time.Millisecond
+	cfg.LeaseTTL = 5 * time.Second
+	cfg.LogSink = sink
+	cfg.LogUploadTimeout = 5 * time.Second
+
+	w := newTestWorker(t, st, runner, cfg)
+	h := startWorker(t, w)
+
+	pollUntil(t, 30*time.Second, "log upload to start", func() bool {
+		return len(sink.snapshot()) == 1
+	})
+	before := getJob(t, st, jobID)
+	if before.Status != "running" || before.LeaseExpiresAt == nil {
+		t.Fatalf("job during upload = (%q, lease %v), want running with lease",
+			before.Status, before.LeaseExpiresAt)
+	}
+
+	// Heartbeats continue while PutLog is blocked, so the lease advances even
+	// though CompleteJob has not run yet.
+	pollUntil(t, 30*time.Second, "lease renewal during upload", func() bool {
+		current := getJob(t, st, jobID)
+		return current.LeaseExpiresAt != nil && current.LeaseExpiresAt.After(*before.LeaseExpiresAt)
+	})
+
+	close(sink.block)
+	job := waitJobStatus(t, st, jobID, "succeeded")
+	h.cancel()
+	h.wait(t)
+	if job.LogObjectKey == nil {
+		t.Fatal("log_object_key = nil after upload released, want a key")
 	}
 }
 

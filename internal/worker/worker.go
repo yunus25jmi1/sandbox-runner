@@ -2,13 +2,16 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"time"
 
+	"sandbox-runner/internal/objstore"
 	"sandbox-runner/internal/sandbox"
 	"sandbox-runner/internal/store"
 )
@@ -19,6 +22,14 @@ type Runner interface {
 	Run(ctx context.Context, spec sandbox.Spec) (sandbox.Result, error)
 	Sweep(ctx context.Context, keep func(sandbox.ContainerRef) (bool, error)) error
 }
+
+// LogSink stores one attempt's bounded log output. It is optional: a worker
+// without a sink completes jobs with a null log key.
+type LogSink interface {
+	PutLog(ctx context.Context, key string, r io.Reader, size int64) error
+}
+
+const defaultLogUploadTimeout = 10 * time.Second
 
 // Config controls the worker loop. A non-positive interval disables that
 // ticker; tests use that to drive the loop deterministically.
@@ -31,6 +42,10 @@ type Config struct {
 	ReclaimInterval   time.Duration
 	SweepInterval     time.Duration
 	PollInterval      time.Duration
+	// LogUploadTimeout bounds each log upload; non-positive uses 10s.
+	LogUploadTimeout time.Duration
+	// LogSink is optional object storage for job logs.
+	LogSink LogSink
 }
 
 // Worker claims queued jobs and executes them one sandbox container per
@@ -60,6 +75,9 @@ func New(st *store.Store, runner Runner, cfg Config, logger *slog.Logger) (*Work
 	}
 	if cfg.LeaseTTL <= 0 {
 		return nil, errors.New("worker: lease TTL must be positive")
+	}
+	if cfg.LogUploadTimeout <= 0 {
+		cfg.LogUploadTimeout = defaultLogUploadTimeout
 	}
 	if logger == nil {
 		logger = slog.Default()
@@ -195,16 +213,50 @@ func (w *Worker) execute(parent context.Context, job store.ClaimedJob) {
 
 	// A lost lease cancels the run context. The attempt's result is worthless:
 	// the reclaim path owns the row now, so record nothing.
-	select {
-	case <-heartbeatLost:
+	lostLease := func() bool {
+		select {
+		case <-heartbeatLost:
+			return true
+		default:
+			return false
+		}
+	}
+	if lostLease() {
 		stopHeartbeat()
 		w.log.Warn("lease lost during run; result discarded",
 			"job_id", job.ID, "attempt", job.Attempts)
 		return
-	default:
 	}
 
 	completion := completionFor(job, w.cfg.WorkerID, result)
+
+	// Upload while the heartbeat is still running so a slow object store
+	// cannot let the lease lapse; CompleteJob happens before the heartbeat
+	// stops below.
+	if w.cfg.LogSink != nil {
+		key := objstore.LogKey(job.TenantID, job.ID)
+		size := int64(len(result.Log.Bytes))
+		uploadCtx, cancelUpload := context.WithTimeout(workCtx, w.cfg.LogUploadTimeout)
+		err := w.cfg.LogSink.PutLog(uploadCtx, key, bytes.NewReader(result.Log.Bytes), size)
+		cancelUpload()
+		if err != nil {
+			// A log failure never fails the job: complete with a null log key.
+			w.log.Warn("log upload failed; completing without logs",
+				"job_id", job.ID, "attempt", job.Attempts, "error", err)
+		} else {
+			completion.LogObjectKey = &key
+			completion.LogBytes = &size
+			completion.LogTruncated = result.Log.Truncated
+		}
+	}
+
+	if lostLease() {
+		stopHeartbeat()
+		w.log.Warn("lease lost during log upload; result discarded",
+			"job_id", job.ID, "attempt", job.Attempts)
+		return
+	}
+
 	err := w.store.CompleteJob(workCtx, completion)
 
 	// The heartbeat must outlive CompleteJob so a slow completion cannot let

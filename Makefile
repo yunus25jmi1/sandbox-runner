@@ -1,6 +1,6 @@
 DATABASE_URL ?= postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable
 
-.PHONY: up down reset migrate seed db-check build test lint tf-validate bench
+.PHONY: up down reset migrate seed db-check build test lint integration tf-validate bench
 
 up:
 	docker compose up -d --wait postgres
@@ -30,6 +30,15 @@ test:
 
 lint:
 	test -z "$$(gofmt -l .)" && go vet ./...
+
+# Integration proofs need Postgres, MinIO, and the sandbox-logs bucket.
+integration:
+	docker compose up -d --wait postgres minio
+	docker compose up createbuckets
+	S3_ENDPOINT="$${S3_ENDPOINT:-http://localhost:9000}" \
+	S3_ACCESS_KEY="$${S3_ACCESS_KEY:-minioadmin}" \
+	S3_SECRET_KEY="$${S3_SECRET_KEY:-minioadmin}" \
+	go test -race -count=1 -tags=integration ./...
 
 # Wired to infra/oci in M3-T1.
 tf-validate:

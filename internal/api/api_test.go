@@ -1,7 +1,9 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,7 +12,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"sandbox-runner/internal/api"
 	"sandbox-runner/internal/testutil"
@@ -53,9 +57,10 @@ var jobResponseKeys = []string{
 }
 
 type fixture struct {
-	handler http.Handler
-	metrics http.Handler
-	apiKey  string
+	handler  http.Handler
+	metrics  http.Handler
+	apiKey   string
+	tenantID string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -75,14 +80,27 @@ func newFixtureWithPrefixes(t *testing.T, prefixes []string) *fixture {
 
 // newFixtureServer builds a fixture from the current rate-limit environment, so
 // a test can pick the limiter settings before constructing the server.
-func newFixtureServer(t *testing.T, prefixes []string) *fixture {
+func newFixtureServer(t *testing.T, prefixes []string, opts ...api.Option) *fixture {
 	t.Helper()
 	st := testutil.NewDB(t)
 	tenantID := testutil.SeedTenant(t)
 	apiKey := "key-" + tenantID
 	testutil.SeedAPIKey(t, tenantID, apiKey)
-	srv := api.New(st, slog.New(slog.NewJSONHandler(io.Discard, nil)), prefixes)
-	return &fixture{handler: srv.Handler(), metrics: srv.MetricsHandler(), apiKey: apiKey}
+	srv := api.New(st, slog.New(slog.NewJSONHandler(io.Discard, nil)), prefixes, opts...)
+	return &fixture{
+		handler:  srv.Handler(),
+		metrics:  srv.MetricsHandler(),
+		apiKey:   apiKey,
+		tenantID: tenantID,
+	}
+}
+
+// newFixtureWithPresigner builds a high-rate-limit fixture wired to presigner.
+func newFixtureWithPresigner(t *testing.T, presigner api.LogPresigner, ttl time.Duration) *fixture {
+	t.Helper()
+	t.Setenv("RATE_LIMIT_RPS", "1000000")
+	t.Setenv("RATE_LIMIT_BURST", "1000000")
+	return newFixtureServer(t, []string{"alpine"}, api.WithLogPresigner(presigner, ttl))
 }
 
 // newMultiTenantFixture builds one server with n tenants and returns their keys.
@@ -716,6 +734,116 @@ func TestGetJobAndLogs(t *testing.T) {
 		}
 		if env := decodeError(t, rec); env.Error.Code != "not_found" {
 			t.Errorf("code = %q", env.Error.Code)
+		}
+	})
+}
+
+type fakePresigner struct {
+	mu    sync.Mutex
+	key   string
+	ttl   time.Duration
+	calls int
+	url   string
+	err   error
+}
+
+func (p *fakePresigner) PresignGet(_ context.Context, key string, ttl time.Duration) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	p.key = key
+	p.ttl = ttl
+	if p.err != nil {
+		return "", p.err
+	}
+	return p.url, nil
+}
+
+func (p *fakePresigner) snapshot() (key string, ttl time.Duration, calls int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.key, p.ttl, p.calls
+}
+
+func TestGetJobLogsPresigned(t *testing.T) {
+	t.Run("presigner redirects", func(t *testing.T) {
+		presigner := &fakePresigner{url: "https://logs.example.test/signed"}
+		f := newFixtureWithPresigner(t, presigner, 5*time.Minute)
+		created := f.submit(t, "logs-presign-1", jobBody(imageAlpine))
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create status = %d; body=%s", created.Code, created.Body.String())
+		}
+		_, job := assertJobResponse(t, created)
+
+		logKey := "logs/" + f.tenantID + "/" + job.ID + ".log"
+		testutil.SetLogFields(t, job.ID, logKey, 12, false)
+
+		rec := f.get(t, "/v1/jobs/"+job.ID+"/logs")
+		if rec.Code != http.StatusFound {
+			t.Fatalf("logs status = %d, want 302; body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Location"); got != presigner.url {
+			t.Errorf("Location = %q, want %q", got, presigner.url)
+		}
+		key, ttl, calls := presigner.snapshot()
+		if calls != 1 || key != logKey || ttl != 5*time.Minute {
+			t.Errorf("PresignGet() = (calls %d, key %q, ttl %s), want (1, %q, 5m)",
+				calls, key, ttl, logKey)
+		}
+
+		// A job that has not produced a log object stays 409 and does not call
+		// the presigner.
+		noLog := f.submit(t, "logs-presign-2", jobBody(imageAlpine))
+		if noLog.Code != http.StatusCreated {
+			t.Fatalf("second create status = %d; body=%s", noLog.Code, noLog.Body.String())
+		}
+		_, noLogJob := assertJobResponse(t, noLog)
+		rec = f.get(t, "/v1/jobs/"+noLogJob.ID+"/logs")
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("logs without object status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+		}
+		if env := decodeError(t, rec); env.Error.Code != "logs_not_ready" {
+			t.Errorf("code = %q, want logs_not_ready", env.Error.Code)
+		}
+		if _, _, calls := presigner.snapshot(); calls != 1 {
+			t.Errorf("presigner called %d times, want 1", calls)
+		}
+	})
+
+	t.Run("no presigner remains not ready", func(t *testing.T) {
+		f := newFixture(t)
+		created := f.submit(t, "logs-no-presigner", jobBody(imageAlpine))
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create status = %d; body=%s", created.Code, created.Body.String())
+		}
+		_, job := assertJobResponse(t, created)
+		testutil.SetLogFields(t, job.ID, "logs/"+f.tenantID+"/"+job.ID+".log", 4, false)
+
+		rec := f.get(t, "/v1/jobs/"+job.ID+"/logs")
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("logs status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+		}
+		if env := decodeError(t, rec); env.Error.Code != "logs_not_ready" {
+			t.Errorf("code = %q, want logs_not_ready", env.Error.Code)
+		}
+	})
+
+	t.Run("presign error is internal", func(t *testing.T) {
+		presigner := &fakePresigner{err: errors.New("store unavailable")}
+		f := newFixtureWithPresigner(t, presigner, 5*time.Minute)
+		created := f.submit(t, "logs-presign-err", jobBody(imageAlpine))
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create status = %d; body=%s", created.Code, created.Body.String())
+		}
+		_, job := assertJobResponse(t, created)
+		testutil.SetLogFields(t, job.ID, "logs/"+f.tenantID+"/"+job.ID+".log", 4, false)
+
+		rec := f.get(t, "/v1/jobs/"+job.ID+"/logs")
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("logs status = %d, want 500; body=%s", rec.Code, rec.Body.String())
+		}
+		if env := decodeError(t, rec); env.Error.Code != "internal" {
+			t.Errorf("code = %q, want internal", env.Error.Code)
 		}
 	})
 }

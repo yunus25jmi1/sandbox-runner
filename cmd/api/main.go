@@ -14,6 +14,7 @@ import (
 
 	"sandbox-runner/internal/api"
 	"sandbox-runner/internal/config"
+	"sandbox-runner/internal/objstore"
 	"sandbox-runner/internal/store"
 )
 
@@ -45,7 +46,22 @@ func run(logger *slog.Logger) error {
 	}
 	defer st.Close()
 
-	server := api.New(st, logger, cfg.AllowedImagePrefixes)
+	var opts []api.Option
+	if cfg.S3.Enabled() {
+		client, err := objstore.New(objstore.Config{
+			Endpoint:  cfg.S3.Endpoint,
+			AccessKey: cfg.S3.AccessKey,
+			SecretKey: cfg.S3.SecretKey,
+			Bucket:    cfg.S3.Bucket,
+			Region:    cfg.S3.Region,
+			UseSSL:    cfg.S3.UseSSL,
+		})
+		if err != nil {
+			return fmt.Errorf("create object store client: %w", err)
+		}
+		opts = append(opts, api.WithLogPresigner(client, cfg.LogPresignTTL))
+	}
+	server := api.New(st, logger, cfg.AllowedImagePrefixes, opts...)
 
 	// The public router never exposes /metrics. The metrics handler is bound to
 	// its own listener so the API port can stay behind the public load balancer.

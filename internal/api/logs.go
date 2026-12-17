@@ -7,9 +7,10 @@ import (
 	"sandbox-runner/internal/store"
 )
 
-// getJobLogs is the M1 stub. A job that has not produced a log object answers
-// 409 logs_not_ready; unknown, foreign, and malformed IDs answer 404.
-// M2-T3 replaces the body of this handler with a presigned URL.
+// getJobLogs redirects to a presigned object-store URL when log storage and a
+// log object are both present. A job without logs (or an API without a
+// configured presigner) answers 409 logs_not_ready; unknown, foreign, and
+// malformed IDs answer 404.
 func (s *Server) getJobLogs(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := tenantFrom(r.Context())
 	if !ok {
@@ -30,13 +31,22 @@ func (s *Server) getJobLogs(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w)
 		return
 	}
-	if job.LogObjectKey == nil {
+	if job.LogObjectKey == nil || s.logPresigner == nil {
 		writeError(w, http.StatusConflict, codeLogsNotReady,
 			"logs are not ready for this job")
 		return
 	}
-	// Log presigning arrives with objstore in M2-T3; no M1 worker writes a log
-	// object, so this branch is unreachable in the current milestone.
-	writeError(w, http.StatusConflict, codeLogsNotReady,
-		"logs are not ready for this job")
+	location, err := s.logPresigner.PresignGet(r.Context(), *job.LogObjectKey, s.logPresignTTL)
+	if err != nil {
+		s.logger().Error("presign job logs", "job_id", job.ID, "error", err)
+		writeInternal(w)
+		return
+	}
+	if location == "" {
+		s.logger().Error("presign job logs returned an empty URL", "job_id", job.ID)
+		writeInternal(w)
+		return
+	}
+	w.Header().Set("Location", location)
+	w.WriteHeader(http.StatusFound)
 }

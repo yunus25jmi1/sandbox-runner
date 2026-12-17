@@ -161,7 +161,7 @@ All error responses use:
 | `unsupported_media_type` | 415 | `Content-Type` is not `application/json` |
 | `validation_failed` | 422 | Invalid body, header, or limit |
 | `idempotency_conflict` | 409 | Same key, different payload hash |
-| `logs_not_ready` | 409 | No log object exists (M1 stub, or job never ran) |
+| `logs_not_ready` | 409 | No log object exists or log storage is not configured |
 | `internal` | 500 | Unexpected server/storage failure |
 
 ### POST /v1/jobs
@@ -177,9 +177,9 @@ All error responses use:
 ### GET /v1/jobs/{id}/logs
 
 - `404` if the job does not exist for this tenant.
-- `409 logs_not_ready` if `log_object_key` is null. In M1 there is no producer, so every
-  existing job returns this.
-- M2+: `302` with `Location` set to a 5-minute presigned GET URL.
+- `409 logs_not_ready` if `log_object_key` is null or no log presigner is configured.
+- `302` with `Location` set to a presigned GET URL (default 5-minute expiry,
+  `LOG_PRESIGN_TTL`).
 - Logs are tenant-visible and are not scrubbed. Jobs must not print secrets.
 
 ### GET /healthz
@@ -303,7 +303,8 @@ These were chosen for v1 and are called out for explicit review:
 1. Image refs must be digest-pinned; tags are rejected. No registry client in v1.
 2. `GET /v1/jobs/{id}` does not return `env` values or `stdin`; it returns `env_keys` and
    `has_stdin`.
-3. The logs endpoint returns `409 logs_not_ready` in M1 and `302` after M2 log upload exists.
+3. The logs endpoint returns `409 logs_not_ready` when no log exists and `302` to a
+   presigned URL after the worker upload exists.
 4. The token bucket limits only `POST /v1/jobs`.
 5. `/metrics` uses a separate `METRICS_ADDR` listener and is never exposed through the LB.
 6. MinIO is a dev-only S3 stand-in in M2; production uses OCI Object Storage in M3.
