@@ -41,7 +41,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			return
 		}
 		if err != nil {
-			s.log.Error("authenticate api key", "error", err)
+			s.logger().Error("authenticate api key", "error", err)
 			writeInternal(w)
 			return
 		}

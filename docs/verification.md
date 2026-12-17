@@ -645,3 +645,94 @@ Recorded additions and deviations:
   executing containers.
 - `go build ./cmd/worker` was run separately from the combined suite so the produced
   `./worker` binary could be removed immediately; no build artifact is left behind.
+
+## M1 post-gate gap fixes (audit follow-up)
+
+Date: 2026-12-17. Root-cause fixes for the Milestone 1 audit gaps, in priority order:
+
+1. `db/seed_dev.sql` now seeds the plan's canonical dev tenant UUID
+   `00000000-0000-0000-0000-000000000001`.
+2. `internal/config` splits `Load()` (API) from `LoadWorker()` and exposes
+   `DatabaseURL()`; `cmd/migrate` uses only `DatabaseURL()` and installs JSON
+   `log/slog` output to stderr, so worker-only env cannot break migration.
+3. `internal/api/jobs.go` validates every repository path component and registry
+   host, rejecting `.` / `..` / `...` / empty segments.
+4. `db/migrations/002_queued_not_started.sql` adds `jobs_queued_not_started`
+   (`status <> 'queued' OR started_at IS NULL`); `001_init.sql` was not edited
+   after the M1 gate.
+5. `internal/ids.ValidUUID` is the single canonical lowercase UUID predicate used
+   by both `internal/api` and `internal/store`.
+6. Removed the unused duplicate `Server.Serve`; `cmd/api` is the single owner of
+   the dual-listener HTTP lifecycle.
+7. `requireAuth` logs through `s.logger()` so a nil logger cannot panic.
+8. `SubmitJob`'s conflict path loads `payload_hash` and the existing job row in
+   one statement instead of two snapshots.
+9. `submitRequest` rejects JSON `null` for `argv`, `env`, and every non-nullable
+   numeric field while keeping `stdin: null` valid.
+10. `CompleteJob` validates terminal field combinations before SQL;
+    `ReclaimExpired` clears `log_object_key`, `log_bytes`, and `log_truncated`
+    when requeueing.
+
+Contract-change protocol (§0.3) — schema constraint, affected statements, docs:
+
+```text
+jobs_queued_not_started CHECK (status <> 'queued'::text OR started_at IS NULL)
+jobs_leased_not_started CHECK (status <> 'leased'::text OR started_at IS NULL)
+jobs_success_started CHECK (status <> 'succeeded'::text OR started_at IS NOT NULL)
+
+submit conflict select: Index Scan using jobs_idempotency_unique on jobs
+  Index Cond: ((tenant_id = ...::uuid) AND (idempotency_key = ...::text))
+reclaim update (EXPLAIN in BEGIN/ROLLBACK): Index Scan using jobs_lease_expiry_idx
+  Index Cond: (lease_expires_at < now())
+  Filter: (status = ANY ('{leased,running}'::text[]))
+```
+
+`docs/spec.md` §6 was updated to state that both `queued` and `leased` jobs have
+`started_at = NULL`; no request/response JSON shape or exported store signature
+changed.
+
+Verification commands (fresh compose volume):
+
+```bash
+export DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+export TEST_DATABASE_URL="$DATABASE_URL"
+go run ./cmd/migrate                                  # applied 001_init, 002_queued_not_started
+go run ./cmd/migrate                                  # no migrations applied
+make seed && make seed
+WORKER_CONCURRENCY=0 LEASE_TTL=not-a-duration go run ./cmd/migrate
+make db-check
+go test -race -count=1 ./...
+go test -race -count=10 ./internal/store/ -run 'TestClaimConcurrent|TestSubmitJobConcurrentIdempotency'
+go test -race -count=5 ./internal/store/ ./internal/api/ ./internal/worker/
+test -z "$(gofmt -l .)" && go vet ./...
+```
+
+Observed:
+
+- Migrate output is JSON (`{"level":"INFO",...}`), second run reports
+  `no migrations applied`, and worker-only invalid env does not fail it.
+- `make seed && make seed` → `INSERT 0 1`/`INSERT 0 1`, then `INSERT 0 0`/
+  `INSERT 0 0`; `tenants` has `00000000-0000-0000-0000-000000000001|dev` and one
+  key.
+- `make db-check` exits 0 with the same lifecycle output as M0.
+- Full suite after the fixes: `ok` for `internal/api`, `internal/config`,
+  `internal/ids`, `internal/sandbox`, `internal/store`, `internal/worker`;
+  0 skips/failures. `-count=10` concurrency: `ok sandbox-runner/internal/store
+  5.115s`. Five repeated package runs (`store`, `api`, `worker`) all pass under
+  `-race`.
+- New tests cover: config isolation/defaults; canonical/lowercase UUIDs; every
+  image traversal case; JSON null rejection for all optional fields; queued
+  `started_at` constraint; invalid `CompleteJob` combinations; reclaim log-field
+  clearing; nil-logger auth error path; and uppercase path UUID → 404.
+
+Failure-protocol fix recorded during this pass:
+
+- The first post-fix full suite exposed a pre-existing package-isolation race:
+  `internal/store` and `internal/api` ran in parallel against one database, and
+  the store's global `ClaimJobs`/`ReclaimExpired` could pick up jobs submitted by
+  API tests (`TestReclaimExpired` claimed a foreign fixture job).
+- Root cause fixed by moving the worker's scratch-database logic into
+  `testutil.ScratchDatabase` and giving `internal/store` its own `TestMain`
+  scratch database. No sleep or timeout adjustment was added. Scratch DBs are
+  force-dropped after each package's tests; `go test ./...` remained green on the
+  next full run.

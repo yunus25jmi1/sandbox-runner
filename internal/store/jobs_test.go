@@ -174,6 +174,17 @@ func TestGetJobByID(t *testing.T) {
 	}
 }
 
+func TestQueuedStartedAtConstraint(t *testing.T) {
+	testutil.NewDB(t)
+	ids := testutil.SeedJobs(t, 1)
+	if _, err := testutil.ExecAdmin(t,
+		`update jobs set started_at = now() where id = $1::uuid`, ids[0]); err == nil {
+		t.Fatal("queued job accepted a non-null started_at")
+	} else if !strings.Contains(err.Error(), "jobs_queued_not_started") {
+		t.Fatalf("update error = %v, want jobs_queued_not_started constraint", err)
+	}
+}
+
 func TestSubmitJobConcurrentIdempotency(t *testing.T) {
 	st := testutil.NewDB(t)
 	tenantID := testutil.SeedTenant(t)

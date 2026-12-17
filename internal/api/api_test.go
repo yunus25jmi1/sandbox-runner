@@ -419,6 +419,51 @@ func TestSubmitValidation(t *testing.T) {
 			wantField: "stdin",
 		},
 		{
+			name:      "argv null element",
+			body:      fmt.Sprintf(`{"image":%q,"argv":["ok",null]}`, imageAlpine),
+			wantField: "argv",
+		},
+		{
+			name:      "argv top-level null",
+			body:      fmt.Sprintf(`{"image":%q,"argv":null}`, imageAlpine),
+			wantField: "argv",
+		},
+		{
+			name:      "env null value",
+			body:      fmt.Sprintf(`{"image":%q,"env":{"K":null}}`, imageAlpine),
+			wantField: "env",
+		},
+		{
+			name:      "env top-level null",
+			body:      fmt.Sprintf(`{"image":%q,"env":null}`, imageAlpine),
+			wantField: "env",
+		},
+		{
+			name:      "timeout null",
+			body:      fmt.Sprintf(`{"image":%q,"timeout_seconds":null}`, imageAlpine),
+			wantField: "timeout_seconds",
+		},
+		{
+			name:      "cpu null",
+			body:      fmt.Sprintf(`{"image":%q,"cpu_millis":null}`, imageAlpine),
+			wantField: "cpu_millis",
+		},
+		{
+			name:      "memory null",
+			body:      fmt.Sprintf(`{"image":%q,"memory_mb":null}`, imageAlpine),
+			wantField: "memory_mb",
+		},
+		{
+			name:      "pids null",
+			body:      fmt.Sprintf(`{"image":%q,"pids_limit":null}`, imageAlpine),
+			wantField: "pids_limit",
+		},
+		{
+			name:      "attempts null",
+			body:      fmt.Sprintf(`{"image":%q,"max_attempts":null}`, imageAlpine),
+			wantField: "max_attempts",
+		},
+		{
 			name:      "malformed json",
 			body:      `{"image":`,
 			wantField: "body",
@@ -574,6 +619,27 @@ func TestAuthentication(t *testing.T) {
 	}
 }
 
+func TestAuthStoreErrorWithNilLogger(t *testing.T) {
+	t.Setenv("RATE_LIMIT_RPS", "")
+	t.Setenv("RATE_LIMIT_BURST", "")
+	st := testutil.NewDB(t)
+	tenantID := testutil.SeedTenant(t)
+	key := "key-" + tenantID
+	testutil.SeedAPIKey(t, tenantID, key)
+
+	srv := api.New(st, nil, []string{"alpine"})
+	st.Close()
+
+	req := httptest.NewRequest(http.MethodGet,
+		"/v1/jobs/00000000-0000-4000-8000-000000000000", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestGetJobAndLogs(t *testing.T) {
 	f := newFixture(t)
 	created := f.submit(t, "get-1", jobBody(imageAlpine))
@@ -617,7 +683,12 @@ func TestGetJobAndLogs(t *testing.T) {
 	})
 
 	t.Run("malformed job id", func(t *testing.T) {
-		for _, path := range []string{"/v1/jobs/not-a-uuid", "/v1/jobs/not-a-uuid/logs"} {
+		paths := []string{
+			"/v1/jobs/not-a-uuid",
+			"/v1/jobs/not-a-uuid/logs",
+			"/v1/jobs/" + strings.ToUpper(job.ID),
+		}
+		for _, path := range paths {
 			rec := f.get(t, path)
 			if rec.Code != http.StatusNotFound {
 				t.Fatalf("%s status = %d, want 404; body=%s", path, rec.Code, rec.Body.String())
@@ -661,6 +732,11 @@ func TestImageAllowlist(t *testing.T) {
 			{name: "child repo", image: imageGit, wantCode: http.StatusCreated},
 			{name: "sibling with hyphen", image: imageEvil, wantCode: http.StatusUnprocessableEntity},
 			{name: "sibling prefix", image: "alpinex@sha256:" + strings.Repeat("d", 64), wantCode: http.StatusUnprocessableEntity},
+			{name: "parent segment", image: "alpine/../evil@sha256:" + strings.Repeat("d", 64), wantCode: http.StatusUnprocessableEntity},
+			{name: "dot segment", image: "alpine/./evil@sha256:" + strings.Repeat("d", 64), wantCode: http.StatusUnprocessableEntity},
+			{name: "ellipsis segment", image: "alpine/...@sha256:" + strings.Repeat("d", 64), wantCode: http.StatusUnprocessableEntity},
+			{name: "double slash", image: "alpine//evil@sha256:" + strings.Repeat("d", 64), wantCode: http.StatusUnprocessableEntity},
+			{name: "trailing slash", image: "alpine/@sha256:" + strings.Repeat("d", 64), wantCode: http.StatusUnprocessableEntity},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {

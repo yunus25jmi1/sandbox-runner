@@ -100,7 +100,8 @@ Invariants enforced in SQL (`001_init.sql`):
 - A succeeded job has an `exit_code`.
 - A failed job's `failure_reason` is one of `lease_exhausted`, `oom_killed`, `timed_out`,
   `nonzero_exit`, `sandbox_error`.
-- `started_at` is set when the container starts; `leased` has `started_at = NULL`.
+- `started_at` is set when the container starts; `queued` and `leased` have
+  `started_at = NULL`.
 
 ## 7. Lease protocol
 

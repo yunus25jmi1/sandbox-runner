@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"sandbox-runner/internal/ids"
 )
 
 // ReclaimResult reports one expired lease handled by ReclaimExpired. Outcome is
@@ -109,11 +112,57 @@ func (s *Store) Heartbeat(ctx context.Context, jobID, workerID string, attempt i
 	return nil
 }
 
+// validateCompletion rejects field combinations that cannot satisfy the jobs
+// table invariants, so an invalid Completion fails clearly before SQL instead
+// of surfacing as a PostgreSQL constraint violation.
+func validateCompletion(c Completion) error {
+	if !ids.ValidUUID(c.JobID) {
+		return ErrNotFound
+	}
+	if c.WorkerID == "" || c.Attempt < 1 {
+		return ErrNotFound
+	}
+	if c.LogBytes != nil && *c.LogBytes < 0 {
+		return errors.New("invalid completion: log_bytes must be non-negative")
+	}
+	switch c.Status {
+	case "succeeded":
+		if c.ExitCode == nil {
+			return errors.New("invalid completion: succeeded requires exit_code")
+		}
+		if c.FailureReason != nil {
+			return errors.New("invalid completion: succeeded forbids failure_reason")
+		}
+	case "failed":
+		if c.FailureReason == nil {
+			return errors.New("invalid completion: failed requires failure_reason")
+		}
+		switch *c.FailureReason {
+		case "lease_exhausted", "oom_killed", "timed_out", "nonzero_exit", "sandbox_error":
+		default:
+			return fmt.Errorf("invalid completion: unknown failure_reason %q", *c.FailureReason)
+		}
+		if *c.FailureReason == "nonzero_exit" {
+			if c.ExitCode == nil {
+				return errors.New("invalid completion: nonzero_exit requires exit_code")
+			}
+		} else if c.ExitCode != nil {
+			return fmt.Errorf("invalid completion: %s forbids exit_code", *c.FailureReason)
+		}
+	default:
+		return fmt.Errorf("invalid completion: status %q is not terminal", c.Status)
+	}
+	return nil
+}
+
 // CompleteJob writes the terminal state for one attempt. It guards on
 // id+worker+attempt+status only, deliberately not on the lease clock: a worker
 // that finished just as its lease lapsed may still record the result, and a
 // reclaim that won the race excludes the row by status instead.
 func (s *Store) CompleteJob(ctx context.Context, c Completion) error {
+	if err := validateCompletion(c); err != nil {
+		return err
+	}
 	tag, err := s.pool.Exec(ctx, `
 		update jobs
 		set status = $4,
@@ -148,7 +197,10 @@ func (s *Store) ReclaimExpired(ctx context.Context) ([]ReclaimResult, error) {
 		    finished_at = case when attempts >= max_attempts then now() end,
 		    lease_expires_at = null,
 		    worker_id = case when attempts >= max_attempts then worker_id end,
-		    started_at = case when attempts >= max_attempts then started_at end
+		    started_at = case when attempts >= max_attempts then started_at end,
+		    log_object_key = case when attempts >= max_attempts then log_object_key end,
+		    log_bytes = case when attempts >= max_attempts then log_bytes end,
+		    log_truncated = case when attempts >= max_attempts then log_truncated else false end
 		where status in ('leased','running') and lease_expires_at < now()
 		returning id::text,
 		          case when attempts >= max_attempts then 'exhausted' else 'requeued' end`)

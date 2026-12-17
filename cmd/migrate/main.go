@@ -16,14 +16,16 @@ import (
 )
 
 func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	slog.SetDefault(logger)
 	if err := run(); err != nil {
-		slog.Error("migration failed", "error", err)
+		logger.Error("migration failed", "error", err)
 		os.Exit(1)
 	}
 }
 
 func run() error {
-	cfg, err := config.Load()
+	dsn, err := config.DatabaseURL()
 	if err != nil {
 		return err
 	}
@@ -31,7 +33,7 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	conn, err := pgx.Connect(ctx, cfg.DatabaseURL)
+	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("connect database: %w", err)
 	}

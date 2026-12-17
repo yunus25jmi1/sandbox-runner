@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"sort"
 
+	"sandbox-runner/internal/ids"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -74,14 +76,17 @@ func (s *Store) SubmitJob(ctx context.Context, p SubmitParams) (Job, bool, error
 	}
 
 	// The conflict was with an existing row; payload_hash is immutable, so a
-	// mismatch is a client error and a match replays the original job.
+	// mismatch is a client error and a match replays the original job. Load the
+	// hash and the row in one statement so they cannot come from two different
+	// snapshots.
 	var existingHash []byte
-	err = s.pool.QueryRow(ctx, `
-		select payload_hash from jobs
+	job, _, err = scanJobWith(s.pool.QueryRow(ctx, `
+		select `+jobColumns+`, payload_hash
+		from jobs
 		where tenant_id = $1::uuid and idempotency_key = $2`,
-		p.TenantID, p.IdempotencyKey).Scan(&existingHash)
+		p.TenantID, p.IdempotencyKey), &existingHash)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Job{}, false, fmt.Errorf("insert job: conflicting row not found")
+		return Job{}, false, ErrNotFound
 	}
 	if err != nil {
 		return Job{}, false, fmt.Errorf("load conflicting job: %w", err)
@@ -89,25 +94,13 @@ func (s *Store) SubmitJob(ctx context.Context, p SubmitParams) (Job, bool, error
 	if !bytes.Equal(existingHash, p.PayloadHash[:]) {
 		return Job{}, false, ErrIdempotencyConflict
 	}
-
-	job, err = scanJob(s.pool.QueryRow(ctx, `
-		select `+jobColumns+`
-		from jobs
-		where tenant_id = $1::uuid and idempotency_key = $2`,
-		p.TenantID, p.IdempotencyKey))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Job{}, false, ErrNotFound
-	}
-	if err != nil {
-		return Job{}, false, fmt.Errorf("load idempotent job: %w", err)
-	}
 	return job, false, nil
 }
 
 // GetJob returns a job scoped to its tenant. Malformed IDs are rejected before
 // any SQL runs so they can never reach a uuid cast.
 func (s *Store) GetJob(ctx context.Context, tenantID, jobID string) (Job, error) {
-	if !validUUID(tenantID) || !validUUID(jobID) {
+	if !ids.ValidUUID(tenantID) || !ids.ValidUUID(jobID) {
 		return Job{}, ErrNotFound
 	}
 	job, err := scanJob(s.pool.QueryRow(ctx, `
@@ -128,7 +121,7 @@ func (s *Store) GetJob(ctx context.Context, tenantID, jobID string) (Job, error)
 // Malformed IDs are rejected before any SQL runs so they can never reach a uuid
 // cast.
 func (s *Store) GetJobByID(ctx context.Context, jobID string) (Job, error) {
-	if !validUUID(jobID) {
+	if !ids.ValidUUID(jobID) {
 		return Job{}, ErrNotFound
 	}
 	job, err := scanJob(s.pool.QueryRow(ctx, `
@@ -179,25 +172,4 @@ func scanJobWith(row pgx.Row, extra ...any) (Job, map[string]string, error) {
 	sort.Strings(keys)
 	job.EnvKeys = keys
 	return job, env, nil
-}
-
-// validUUID reports whether s is a canonical 8-4-4-4-12 hexadecimal UUID.
-func validUUID(s string) bool {
-	if len(s) != 36 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
-				return false
-			}
-		}
-	}
-	return true
 }

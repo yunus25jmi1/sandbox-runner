@@ -5,14 +5,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"os"
 	"runtime"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"sandbox-runner/internal/sandbox"
 	"sandbox-runner/internal/store"
@@ -34,7 +31,7 @@ func TestMain(m *testing.M) {
 	if base == "" {
 		base = defaultTestDSN
 	}
-	scratchDSN, drop, err := scratchDatabase(base)
+	scratchDSN, drop, err := testutil.ScratchDatabase(base, "sandbox_worker_test")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "worker tests: scratch database unavailable (%v); using the shared test database\n", err)
 		drop = func() {}
@@ -46,55 +43,6 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	drop()
 	os.Exit(code)
-}
-
-// scratchDatabase creates an empty database alongside the one base points at
-// and returns its DSN plus a drop function. It connects through the server's
-// maintenance database because a database cannot be created from inside itself.
-func scratchDatabase(base string) (string, func(), error) {
-	parsed, err := url.Parse(base)
-	if err != nil {
-		return "", nil, fmt.Errorf("parse test database URL: %w", err)
-	}
-	if parsed.Scheme == "" || parsed.Path == "" || parsed.Path == "/" {
-		return "", nil, fmt.Errorf("test database URL %q is not a postgres URL", base)
-	}
-	name := fmt.Sprintf("sandbox_worker_test_%d_%d", os.Getpid(), time.Now().UnixNano())
-	quoted := pgx.Identifier{name}.Sanitize()
-
-	adminURL := *parsed
-	adminURL.Path = "/postgres"
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	conn, err := pgx.Connect(ctx, adminURL.String())
-	if err != nil {
-		return "", nil, fmt.Errorf("connect maintenance database: %w", err)
-	}
-	if _, err := conn.Exec(ctx, "create database "+quoted); err != nil {
-		_ = conn.Close(ctx)
-		return "", nil, fmt.Errorf("create scratch database: %w", err)
-	}
-	if err := conn.Close(ctx); err != nil {
-		return "", nil, fmt.Errorf("close maintenance connection: %w", err)
-	}
-
-	scratch := *parsed
-	scratch.Path = "/" + name
-	drop := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		conn, err := pgx.Connect(ctx, adminURL.String())
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "worker tests: drop scratch database %s: %v\n", name, err)
-			return
-		}
-		defer conn.Close(context.WithoutCancel(ctx))
-		// force also terminates any pool that outlived the tests.
-		if _, err := conn.Exec(ctx, "drop database if exists "+quoted+" with (force)"); err != nil {
-			fmt.Fprintf(os.Stderr, "worker tests: drop scratch database %s: %v\n", name, err)
-		}
-	}
-	return scratch.String(), drop, nil
 }
 
 // runBlockMode selects how fakeRunner.Run holds a claimed job.

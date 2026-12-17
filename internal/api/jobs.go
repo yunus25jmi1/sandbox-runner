@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -33,23 +34,44 @@ const (
 )
 
 var (
-	digestRE = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-	repoRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]*$`)
+	digestRE        = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	repoComponentRE = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
+	registryRE      = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]+)?$`)
 )
 
-// submitRequest uses pointers for optional fields so "omitted" and "explicitly
-// zero" are distinguishable; defaults are applied only when the field is
-// absent. argv/env treat nil and empty identically after normalization.
+// optionalInt distinguishes an omitted field from an explicit JSON null or
+// value. Null is rejected during validation instead of silently applying the
+// field default.
+type optionalInt struct {
+	Set   bool
+	Null  bool
+	Value int
+}
+
+func (o *optionalInt) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		o.Null = true
+		return nil
+	}
+	return json.Unmarshal(trimmed, &o.Value)
+}
+
+// submitRequest keeps argv/env/stdin as raw JSON so JSON null cannot silently
+// become an empty string: argv elements and env values must be strings, and
+// stdin is the only nullable field. argv/env treat omitted and []/{} identically
+// after normalization.
 type submitRequest struct {
-	Image          string            `json:"image"`
-	Argv           []string          `json:"argv"`
-	Env            map[string]string `json:"env"`
-	Stdin          *string           `json:"stdin"`
-	TimeoutSeconds *int              `json:"timeout_seconds"`
-	CPUMillis      *int              `json:"cpu_millis"`
-	MemoryMB       *int              `json:"memory_mb"`
-	PIDsLimit      *int              `json:"pids_limit"`
-	MaxAttempts    *int              `json:"max_attempts"`
+	Image          string          `json:"image"`
+	Argv           json.RawMessage `json:"argv"`
+	Env            json.RawMessage `json:"env"`
+	Stdin          json.RawMessage `json:"stdin"`
+	TimeoutSeconds optionalInt     `json:"timeout_seconds"`
+	CPUMillis      optionalInt     `json:"cpu_millis"`
+	MemoryMB       optionalInt     `json:"memory_mb"`
+	PIDsLimit      optionalInt     `json:"pids_limit"`
+	MaxAttempts    optionalInt     `json:"max_attempts"`
 }
 
 // canonicalSpec is the normalized spec that payload_hash covers. encoding/json
@@ -193,9 +215,9 @@ func (s *Server) submitJob(w http.ResponseWriter, r *http.Request) {
 	payloadHash := sha256.Sum256(canonicalBytes)
 
 	var stdin []byte
-	if req.Stdin != nil {
-		stdin = make([]byte, len(*req.Stdin))
-		copy(stdin, *req.Stdin)
+	if spec.Stdin != nil {
+		stdin = make([]byte, len(*spec.Stdin))
+		copy(stdin, *spec.Stdin)
 	}
 
 	job, created, err := s.store.SubmitJob(r.Context(), store.SubmitParams{
@@ -312,8 +334,9 @@ func normalizeAndValidate(req *submitRequest, allowedImages []string) (canonical
 		add("image", issue)
 	}
 
-	argv := req.Argv
-	if argv == nil {
+	argv, err := decodeArgv(req.Argv)
+	if err != nil {
+		add("argv", err.Error())
 		argv = []string{}
 	}
 	if len(argv) > maxArgvElements {
@@ -323,8 +346,9 @@ func normalizeAndValidate(req *submitRequest, allowedImages []string) (canonical
 		add("argv", "argv must total at most 64 KiB")
 	}
 
-	env := req.Env
-	if env == nil {
+	env, err := decodeEnv(req.Env)
+	if err != nil {
+		add("env", err.Error())
 		env = map[string]string{}
 	}
 	if len(env) > maxEnvKeys {
@@ -334,46 +358,35 @@ func normalizeAndValidate(req *submitRequest, allowedImages []string) (canonical
 		add("env", "env must total at most 64 KiB")
 	}
 
-	if req.Stdin != nil && len(*req.Stdin) > maxStdinBytes {
+	stdin, err := decodeOptionalString(req.Stdin)
+	if err != nil {
+		add("stdin", err.Error())
+	}
+	if stdin != nil && len(*stdin) > maxStdinBytes {
 		add("stdin", "stdin must be at most 64 KiB")
 	}
 
-	timeout := defaultTimeoutSeconds
-	if req.TimeoutSeconds != nil {
-		timeout = *req.TimeoutSeconds
-	}
+	timeout := optionalIntOr(req.TimeoutSeconds, "timeout_seconds", defaultTimeoutSeconds, add)
 	if timeout < 1 || timeout > 3600 {
 		add("timeout_seconds", "timeout_seconds must be between 1 and 3600")
 	}
 
-	cpuMillis := defaultCPUMillis
-	if req.CPUMillis != nil {
-		cpuMillis = *req.CPUMillis
-	}
+	cpuMillis := optionalIntOr(req.CPUMillis, "cpu_millis", defaultCPUMillis, add)
 	if cpuMillis < 100 || cpuMillis > 2000 {
 		add("cpu_millis", "cpu_millis must be between 100 and 2000")
 	}
 
-	memoryMB := defaultMemoryMB
-	if req.MemoryMB != nil {
-		memoryMB = *req.MemoryMB
-	}
+	memoryMB := optionalIntOr(req.MemoryMB, "memory_mb", defaultMemoryMB, add)
 	if memoryMB < 64 || memoryMB > 3072 {
 		add("memory_mb", "memory_mb must be between 64 and 3072")
 	}
 
-	pidsLimit := defaultPIDsLimit
-	if req.PIDsLimit != nil {
-		pidsLimit = *req.PIDsLimit
-	}
+	pidsLimit := optionalIntOr(req.PIDsLimit, "pids_limit", defaultPIDsLimit, add)
 	if pidsLimit < 16 || pidsLimit > 512 {
 		add("pids_limit", "pids_limit must be between 16 and 512")
 	}
 
-	maxAttempts := defaultMaxAttempts
-	if req.MaxAttempts != nil {
-		maxAttempts = *req.MaxAttempts
-	}
+	maxAttempts := optionalIntOr(req.MaxAttempts, "max_attempts", defaultMaxAttempts, add)
 	if maxAttempts < 1 || maxAttempts > 5 {
 		add("max_attempts", "max_attempts must be between 1 and 5")
 	}
@@ -382,13 +395,97 @@ func normalizeAndValidate(req *submitRequest, allowedImages []string) (canonical
 		Image:          req.Image,
 		Argv:           argv,
 		Env:            env,
-		Stdin:          req.Stdin,
+		Stdin:          stdin,
 		TimeoutSeconds: timeout,
 		CPUMillis:      cpuMillis,
 		MemoryMB:       memoryMB,
 		PIDsLimit:      pidsLimit,
 		MaxAttempts:    maxAttempts,
 	}, details
+}
+
+func optionalIntOr(o optionalInt, field string, fallback int, add func(string, string)) int {
+	if !o.Set {
+		return fallback
+	}
+	if o.Null {
+		add(field, field+" must be an integer, not null")
+		return fallback
+	}
+	return o.Value
+}
+
+func decodeArgv(raw json.RawMessage) ([]string, error) {
+	if len(raw) == 0 {
+		return []string{}, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, errors.New("argv must be an array of strings")
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return nil, errors.New("argv must be an array of strings")
+	}
+	argv := make([]string, len(items))
+	for i, item := range items {
+		value, err := decodeJSONString(item)
+		if err != nil {
+			return nil, errors.New("argv elements must be strings")
+		}
+		argv[i] = value
+	}
+	return argv, nil
+}
+
+func decodeEnv(raw json.RawMessage) (map[string]string, error) {
+	if len(raw) == 0 {
+		return map[string]string{}, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errors.New("env must be an object with string values")
+	}
+	var items map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return nil, errors.New("env must be an object with string values")
+	}
+	env := make(map[string]string, len(items))
+	for key, item := range items {
+		value, err := decodeJSONString(item)
+		if err != nil {
+			return nil, errors.New("env values must be strings")
+		}
+		env[key] = value
+	}
+	return env, nil
+}
+
+func decodeOptionalString(raw json.RawMessage) (*string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	value, err := decodeJSONString(trimmed)
+	if err != nil {
+		return nil, errors.New("stdin must be a string or null")
+	}
+	return &value, nil
+}
+
+func decodeJSONString(raw json.RawMessage) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", errors.New("not a JSON string")
+	}
+	var value string
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return "", err
+	}
+	return value, nil
 }
 
 // validateImage requires repo@sha256:<64 lowercase hex> whose repository is
@@ -407,15 +504,34 @@ func validateImage(image string, allowed []string) (bool, string) {
 	}
 
 	repo, ok := repoWithoutTag(repo)
-	if !ok || repo == "" || !repoRE.MatchString(repo) ||
-		strings.Contains(repo, "//") || strings.HasPrefix(repo, "/") ||
-		strings.HasSuffix(repo, "/") {
+	if !ok || repo == "" || !validRepo(repo) {
 		return false, "image repository is invalid"
 	}
 	if !prefixAllowed(repo, allowed) {
 		return false, "image repository is not allowlisted"
 	}
 	return true, ""
+}
+
+// validRepo accepts a Docker repository path with an optional registry host
+// and port. Every path component must be a valid repository component, so
+// "." / ".." / other non-canonical segments are rejected.
+func validRepo(repo string) bool {
+	segments := strings.Split(repo, "/")
+	start := 0
+	if len(segments) > 1 && (segments[0] == "localhost" ||
+		strings.ContainsAny(segments[0], ".:")) {
+		if !registryRE.MatchString(segments[0]) {
+			return false
+		}
+		start = 1
+	}
+	for _, segment := range segments[start:] {
+		if !repoComponentRE.MatchString(segment) {
+			return false
+		}
+	}
+	return true
 }
 
 // repoWithoutTag drops a trailing :tag, if any. A colon in a non-final path

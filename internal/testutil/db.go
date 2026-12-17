@@ -4,6 +4,8 @@ package testutil
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
+	"net/url"
 	"os"
 	"sync"
 	"testing"
@@ -144,6 +146,33 @@ func SeedJobs(t *testing.T, n int) []string {
 	return ids
 }
 
+// ExecAdmin runs one statement on the test database admin pool so constraint
+// tests can probe the schema directly.
+func ExecAdmin(t *testing.T, sql string, args ...any) (int64, error) {
+	t.Helper()
+	tag, err := admin(t).Exec(context.Background(), sql, args...)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// SetLogFields writes log metadata onto any job row, letting tests exercise
+// requeue cleanup without calling CompleteJob first.
+func SetLogFields(t *testing.T, jobID, key string, bytes int64, truncated bool) {
+	t.Helper()
+	tag, err := admin(t).Exec(context.Background(), `
+		update jobs
+		set log_object_key = $2, log_bytes = $3, log_truncated = $4
+		where id = $1::uuid`, jobID, key, bytes, truncated)
+	if err != nil {
+		t.Fatalf("set log fields for job %s: %v", jobID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("set log fields for job %s: %d rows affected, want 1", jobID, tag.RowsAffected())
+	}
+}
+
 // ForceExpire moves a leased job's lease into the past for reclaim tests.
 func ForceExpire(t *testing.T, jobID string) {
 	t.Helper()
@@ -163,6 +192,57 @@ func dsn() string {
 		return value
 	}
 	return defaultDSN
+}
+
+// ScratchDatabase creates an empty database alongside base and returns its DSN
+// plus a cleanup function that force-drops it. Connecting through the server's
+// maintenance database is required because a database cannot be created from
+// inside itself. The name includes prefix, PID, and a timestamp so parallel
+// package test binaries get disjoint queues.
+func ScratchDatabase(base, prefix string) (string, func(), error) {
+	parsed, err := url.Parse(base)
+	if err != nil {
+		return "", nil, fmt.Errorf("parse test database URL: %w", err)
+	}
+	if parsed.Scheme == "" || parsed.Path == "" || parsed.Path == "/" {
+		return "", nil, fmt.Errorf("test database URL %q is not a postgres URL", base)
+	}
+	name := fmt.Sprintf("%s_%d_%d", prefix, os.Getpid(), time.Now().UnixNano())
+	quoted := pgx.Identifier{name}.Sanitize()
+
+	adminURL := *parsed
+	adminURL.Path = "/postgres"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, adminURL.String())
+	if err != nil {
+		return "", nil, fmt.Errorf("connect maintenance database: %w", err)
+	}
+	if _, err := conn.Exec(ctx, "create database "+quoted); err != nil {
+		_ = conn.Close(ctx)
+		return "", nil, fmt.Errorf("create scratch database: %w", err)
+	}
+	if err := conn.Close(ctx); err != nil {
+		return "", nil, fmt.Errorf("close maintenance connection: %w", err)
+	}
+
+	scratch := *parsed
+	scratch.Path = "/" + name
+	drop := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		conn, err := pgx.Connect(ctx, adminURL.String())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "testutil: drop scratch database %s: %v\n", name, err)
+			return
+		}
+		defer conn.Close(context.WithoutCancel(ctx))
+		// force also terminates any pool that outlived the tests.
+		if _, err := conn.Exec(ctx, "drop database if exists "+quoted+" with (force)"); err != nil {
+			fmt.Fprintf(os.Stderr, "testutil: drop scratch database %s: %v\n", name, err)
+		}
+	}
+	return scratch.String(), drop, nil
 }
 
 func migrate(dsn string) error {

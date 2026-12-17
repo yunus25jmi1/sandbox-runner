@@ -2,7 +2,7 @@
 -- it is public by design and must never be reused outside local development.
 -- Re-running this file is safe: both statements are idempotent.
 INSERT INTO tenants (id, name)
-VALUES ('8f0f8f8e-4a3b-4f1c-9d3e-2b7c5a6e1d40', 'dev')
+VALUES ('00000000-0000-0000-0000-000000000001', 'dev')
 ON CONFLICT DO NOTHING;
 
 INSERT INTO api_keys (key_hash, tenant_id, label)

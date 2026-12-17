@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -221,6 +222,86 @@ func TestCompleteJob(t *testing.T) {
 	}
 }
 
+func TestCompleteJobValidation(t *testing.T) {
+	st := testutil.NewDB(t)
+	ctx := context.Background()
+	tenantID := testutil.SeedTenant(t)
+
+	job := submitAndClaim(t, st, tenantID, "complete-validation-key", "validation-worker")
+	if err := st.MarkRunning(ctx, job.ID, "validation-worker", 1); err != nil {
+		t.Fatalf("MarkRunning() error = %v", err)
+	}
+
+	exitZero := 0
+	exitSeven := 7
+	reasonNonzero := "nonzero_exit"
+	reasonTimedOut := "timed_out"
+	unknownReason := "mystery"
+	negativeBytes := int64(-1)
+	logKey := "logs/x.log"
+	base := store.Completion{
+		JobID:    job.ID,
+		WorkerID: "validation-worker",
+		Attempt:  1,
+		Status:   "succeeded",
+		ExitCode: &exitZero,
+	}
+
+	if err := st.CompleteJob(ctx, store.Completion{JobID: "not-a-uuid", WorkerID: "validation-worker", Attempt: 1, Status: "succeeded", ExitCode: &exitZero}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("CompleteJob(invalid id) error = %v, want ErrNotFound", err)
+	}
+
+	tests := []struct {
+		name   string
+		mutate func(*store.Completion)
+	}{
+		{name: "non-terminal status", mutate: func(c *store.Completion) { c.Status = "queued" }},
+		{name: "succeeded without exit code", mutate: func(c *store.Completion) { c.ExitCode = nil }},
+		{name: "succeeded with failure reason", mutate: func(c *store.Completion) { c.FailureReason = &reasonTimedOut }},
+		{name: "failed without failure reason", mutate: func(c *store.Completion) { c.Status = "failed" }},
+		{name: "failed unknown failure reason", mutate: func(c *store.Completion) {
+			c.Status = "failed"
+			c.ExitCode = nil
+			c.FailureReason = &unknownReason
+		}},
+		{name: "nonzero_exit without exit code", mutate: func(c *store.Completion) {
+			c.Status = "failed"
+			c.ExitCode = nil
+			c.FailureReason = &reasonNonzero
+		}},
+		{name: "timed_out with exit code", mutate: func(c *store.Completion) {
+			c.Status = "failed"
+			c.ExitCode = &exitSeven
+			c.FailureReason = &reasonTimedOut
+		}},
+		{name: "negative log bytes", mutate: func(c *store.Completion) {
+			c.LogObjectKey = &logKey
+			c.LogBytes = &negativeBytes
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := base
+			tt.mutate(&c)
+			err := st.CompleteJob(ctx, c)
+			if err == nil || !strings.Contains(err.Error(), "invalid completion") {
+				t.Fatalf("CompleteJob() error = %v, want invalid completion error", err)
+			}
+		})
+	}
+
+	if err := st.CompleteJob(ctx, base); err != nil {
+		t.Fatalf("CompleteJob(valid) error = %v", err)
+	}
+	done, err := st.GetJob(ctx, tenantID, job.ID)
+	if err != nil {
+		t.Fatalf("GetJob() error = %v", err)
+	}
+	if done.Status != "succeeded" {
+		t.Fatalf("GetJob() status = %q, want succeeded after valid completion", done.Status)
+	}
+}
+
 func TestClaimConcurrent(t *testing.T) {
 	st := testutil.NewDB(t)
 	ctx := context.Background()
@@ -289,6 +370,7 @@ func TestReclaimExpired(t *testing.T) {
 	if err := st.MarkRunning(ctx, job.ID, "reclaim-worker-1", 1); err != nil {
 		t.Fatalf("MarkRunning() error = %v", err)
 	}
+	testutil.SetLogFields(t, job.ID, "logs/stale-attempt.log", 42, true)
 	testutil.ForceExpire(t, job.ID)
 
 	results, err := st.ReclaimExpired(ctx)
@@ -316,6 +398,10 @@ func TestReclaimExpired(t *testing.T) {
 	if requeued.FinishedAt != nil || requeued.FailureReason != nil {
 		t.Fatalf("GetJob() finished = %v, reason = %v, want both nil",
 			requeued.FinishedAt, requeued.FailureReason)
+	}
+	if requeued.LogObjectKey != nil || requeued.LogBytes != nil || requeued.LogTruncated {
+		t.Fatalf("GetJob() log metadata = (%v, %v, %v), want cleared",
+			requeued.LogObjectKey, requeued.LogBytes, requeued.LogTruncated)
 	}
 
 	claimed, err := st.ClaimJobs(ctx, "reclaim-worker-2", 10, leaseTTL)

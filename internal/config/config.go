@@ -23,13 +23,20 @@ const (
 	defaultWorkerConcurrency = 1
 )
 
-// Config is the process configuration shared by the API, worker, and migrate
-// binaries. DatabaseURL is required and must never be logged.
+// Config is the API configuration. DatabaseURL is required and must never be
+// logged.
 type Config struct {
 	DatabaseURL          string
 	ListenAddr           string
 	MetricsAddr          string
 	AllowedImagePrefixes []string
+}
+
+// WorkerConfig is the worker configuration. DatabaseURL is required and must
+// never be logged. Worker-only variables are parsed only by LoadWorker so an
+// unrelated typo cannot stop the API or migration binaries.
+type WorkerConfig struct {
+	DatabaseURL string
 
 	LeaseTTL           time.Duration
 	HeartbeatInterval  time.Duration
@@ -41,18 +48,40 @@ type Config struct {
 	WorkerMetricsAddr  string
 }
 
-// Load reads configuration from the environment, applies explicit defaults, and
-// rejects a missing DatabaseURL or an unparseable duration/count.
+// DatabaseURL returns the required database connection string.
+func DatabaseURL() (string, error) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		return "", errors.New("DATABASE_URL is required")
+	}
+	return dsn, nil
+}
+
+// Load reads API configuration from the environment, applies explicit
+// defaults, and rejects a missing DatabaseURL.
 func Load() (Config, error) {
-	cfg := Config{
-		DatabaseURL:          os.Getenv("DATABASE_URL"),
+	dsn, err := DatabaseURL()
+	if err != nil {
+		return Config{}, err
+	}
+	return Config{
+		DatabaseURL:          dsn,
 		ListenAddr:           getenv("LISTEN_ADDR", defaultListenAddr),
 		MetricsAddr:          getenv("METRICS_ADDR", defaultMetricsAddr),
 		AllowedImagePrefixes: splitList(os.Getenv("ALLOWED_IMAGE_PREFIXES")),
-		WorkerMetricsAddr:    getenv("WORKER_METRICS_ADDR", defaultWorkerMetrics),
+	}, nil
+}
+
+// LoadWorker reads worker configuration from the environment, applies explicit
+// defaults, and rejects a missing DatabaseURL or an unparseable duration/count.
+func LoadWorker() (WorkerConfig, error) {
+	dsn, err := DatabaseURL()
+	if err != nil {
+		return WorkerConfig{}, err
 	}
-	if cfg.DatabaseURL == "" {
-		return Config{}, errors.New("DATABASE_URL is required")
+	cfg := WorkerConfig{
+		DatabaseURL:       dsn,
+		WorkerMetricsAddr: getenv("WORKER_METRICS_ADDR", defaultWorkerMetrics),
 	}
 
 	durations := []struct {
@@ -70,17 +99,17 @@ func Load() (Config, error) {
 	for _, d := range durations {
 		parsed, err := getduration(d.name, d.value)
 		if err != nil {
-			return Config{}, err
+			return WorkerConfig{}, err
 		}
 		*d.target = parsed
 	}
 
 	concurrency, err := getint("WORKER_CONCURRENCY", defaultWorkerConcurrency)
 	if err != nil {
-		return Config{}, err
+		return WorkerConfig{}, err
 	}
 	if concurrency < 1 {
-		return Config{}, fmt.Errorf("WORKER_CONCURRENCY must be at least 1, got %d", concurrency)
+		return WorkerConfig{}, fmt.Errorf("WORKER_CONCURRENCY must be at least 1, got %d", concurrency)
 	}
 	cfg.WorkerConcurrency = concurrency
 
