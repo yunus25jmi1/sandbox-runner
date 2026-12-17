@@ -1004,7 +1004,7 @@ Verify sequence.
 Files touched:
 
 - `docs/reviews/m2-production-paranoia.md` — 23 checklist rows (`pass` /
-  `fixed in working tree (M2-T6, pending commit)` / `accepted risk`).
+  `fixed in 973a412` / `accepted risk`).
 - `internal/sandbox/runner.go`, `internal/sandbox/container.go` — bounded Docker call
   contexts for image inspect and sweep list/remove, plus always-deadlined run context.
 - `internal/sandbox/docker_context_test.go` — regression tests for the Docker-request
@@ -1120,6 +1120,6 @@ docker ps -a --filter label=app=sandbox-runner
   (zero container rows)
 ```
 
-Milestone gate: review file has no open `fail` rows (21 pass, 1 fixed in working tree
-pending commit, 1 accepted risk deferred to M3-T4); unit, integration, lint, and
-container-residue checks are green. Milestone 2 reported for review.
+Milestone gate: review file has no open `fail` rows (21 pass, 1 fixed in 973a412,
+1 accepted risk deferred to M3-T4); unit, integration, lint, and container-residue
+checks are green. Milestone 2 reported for review.

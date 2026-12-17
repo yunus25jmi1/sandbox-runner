@@ -3,16 +3,13 @@
 Date: 2026-12-17. Scope: M2 codebase at M2-T6 (`docs/plan.md` checklist).
 Status values: `pass`, `fixed in <commit>`, or `accepted risk`. No open `fail` rows.
 
-`fixed in working tree (M2-T6, pending commit)` means the fix and regression test are
-present in the working tree; the plan (§0.1) leaves the commit to the user.
-
 | # | Checklist item | Status | Evidence / notes |
 |---:|---|---|---|
 | 1 | Every completion is guarded by id + worker + attempt + status | pass | `store.CompleteJob` updates only `where id = $1::uuid and worker_id = $2 and attempts = $3 and status in ('leased','running')`; validated by `TestCompleteJob` stale worker/attempt and terminal replay cases plus `TestWorkerLeaseLostCompletionNoOp`. |
 | 2 | A stale worker can never overwrite a re-claimed job | pass | Guarded completion above; `TestCompleteJob` rejects stale worker/attempt, `TestWorkerLeaseLostCompletionNoOp` proves a late completion after reclaim changes nothing, and `TestWorkerSIGKILLLeaseFailover` covers the live failover path. |
 | 3 | Reclaim cannot double-requeue a row | pass | `store.ReclaimExpired` is one `UPDATE` with `where status in ('leased','running') and lease_expires_at < now()` that clears the lease/owner in the same statement; `TestReclaimExpired` calls it again and gets zero rows. |
 | 4 | `attempts` is incremented exactly once per claim | pass | `ClaimJobs` updates `attempts = j.attempts + 1` inside the same `FOR UPDATE SKIP LOCKED` statement; `TestClaimConcurrent` (16 workers × 5 batches) asserts every seeded job is claimed exactly once, and `TestReclaimExpired` asserts the next claim is attempt 2. |
-| 5 | Every Docker call takes a context with a deadline | fixed in working tree (M2-T6, pending commit) | Found: `ImageInspect` used the caller context (worker passes `WithoutCancel`), and `Sweep` forwarded unbounded caller contexts to `ContainerList`/`ContainerRemove`. Fixed in `internal/sandbox/runner.go` and `internal/sandbox/container.go`: per-call `dockerCallContext` (10s) bounds inspect/list/remove; `Run` always derives a deadlined `runCtx` (`spec.Timeout`, max API timeout fallback) for create/attach/start/wait; cleanup paths already use `cleanupContext`. Regression tests `TestRunImageInspectHasDeadline` and `TestSweepDockerCallsHaveDeadline` fail pre-fix and pass post-fix. |
+| 5 | Every Docker call takes a context with a deadline | fixed in 973a412 | Found: `ImageInspect` used the caller context (worker passes `WithoutCancel`), and `Sweep` forwarded unbounded caller contexts to `ContainerList`/`ContainerRemove`. Fixed in `internal/sandbox/runner.go` and `internal/sandbox/container.go`: per-call `dockerCallContext` (10s) bounds inspect/list/remove; `Run` always derives a deadlined `runCtx` (`spec.Timeout`, max API timeout fallback) for create/attach/start/wait; cleanup paths already use `cleanupContext`. Regression tests `TestRunImageInspectHasDeadline` and `TestSweepDockerCallsHaveDeadline` fail pre-fix and pass post-fix. |
 | 6 | Worker SIGTERM waits for in-flight runs and stops claiming | pass | `Worker.Run` exits the claim loop on `ctx.Done()`, then drains every inflight job before returning; `TestWorkerShutdownWaitsForInflightRun` verifies `Run` does not return until the blocked run is released and records its result. SIGTERM end-to-end is checked in `TestOOMKilled`, `TestForkBombIsolated`, `TestConcurrentJobUnaffected`, and `TestWorkerSIGKILLLeaseFailover`. |
 | 7 | Containers are removed on success, failure, timeout, and heartbeat loss | pass | `Runner.Run` removes in a deferred `cleanupContext` path after `ContainerCreate` succeeds, covering normal exit, failure, timeout, attach/start errors, and cancellation; heartbeat loss cancels `runCtx` (`TestWorkerHeartbeatLossCancelsRun`). Integration OOM/fork-bomb/healthy/failover tests each assert zero `app=sandbox-runner` containers remain. |
 | 8 | No goroutine leak after loop exit | pass | `Worker.Run` waits for reclaim/sweep helpers and drains job goroutines; `Runner.Run` joins demux/stdin goroutines and bounds both drains; `TestWorkerNoGoroutineLeak` asserts goroutine count returns to baseline after cancellation. |
@@ -49,5 +46,5 @@ present in the working tree; the plan (§0.1) leaves the commit to the user.
 - `gofmt -l .` empty, `go vet ./...` clean.
 - `docker ps -a --filter label=app=sandbox-runner` has zero containers (only the header
   line is printed).
-- Checklist: 21 `pass`, 1 `fixed in working tree (pending commit)`, 1 `accepted risk`
+- Checklist: 21 `pass`, 1 `fixed in 973a412`, 1 `accepted risk`
   (deferred `deploy.sh` in M3-T4); 0 open `fail` rows.
