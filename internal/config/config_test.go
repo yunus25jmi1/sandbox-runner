@@ -115,15 +115,20 @@ func TestLoadIgnoresWorkerOnlyEnvironment(t *testing.T) {
 	}
 }
 
-func TestLoadWorkerDefaultsAndValidation(t *testing.T) {
-	t.Setenv("DATABASE_URL", "postgres://example/db")
-	clearS3Env(t)
+func clearWorkerEnv(t *testing.T) {
+	t.Helper()
 	for _, key := range []string{
 		"LEASE_TTL", "HEARTBEAT_INTERVAL", "RECLAIM_INTERVAL", "SWEEP_INTERVAL",
 		"LOG_UPLOAD_TIMEOUT", "WORKER_POLL_INTERVAL", "WORKER_CONCURRENCY", "WORKER_METRICS_ADDR",
 	} {
 		t.Setenv(key, "")
 	}
+}
+
+func TestLoadWorkerDefaultsAndValidation(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example/db")
+	clearS3Env(t)
+	clearWorkerEnv(t)
 
 	cfg, err := config.LoadWorker()
 	if err != nil {
@@ -144,5 +149,82 @@ func TestLoadWorkerDefaultsAndValidation(t *testing.T) {
 	t.Setenv("LEASE_TTL", "not-a-duration")
 	if _, err := config.LoadWorker(); err == nil || !strings.Contains(err.Error(), "LEASE_TTL") {
 		t.Fatalf("LoadWorker() with bad duration error = %v, want validation error", err)
+	}
+}
+
+func TestLoadWorkerDurationValidation(t *testing.T) {
+	intervalVars := []string{
+		"LEASE_TTL", "HEARTBEAT_INTERVAL", "RECLAIM_INTERVAL", "SWEEP_INTERVAL",
+		"LOG_UPLOAD_TIMEOUT", "WORKER_POLL_INTERVAL",
+	}
+
+	type testCase struct {
+		name    string
+		env     map[string]string
+		wantErr string // substring required in the error; empty means success
+		check   func(t *testing.T, cfg config.WorkerConfig)
+	}
+
+	var cases []testCase
+	for _, key := range intervalVars {
+		for _, val := range []string{"0s", "-1s"} {
+			cases = append(cases, testCase{
+				name:    key + "=" + val,
+				env:     map[string]string{key: val},
+				wantErr: key,
+			})
+		}
+		cases = append(cases, testCase{
+			name:    key + " malformed",
+			env:     map[string]string{key: "not-a-duration"},
+			wantErr: key,
+		})
+	}
+	cases = append(cases,
+		testCase{
+			name:    "heartbeat equals lease TTL",
+			env:     map[string]string{"LEASE_TTL": "30s", "HEARTBEAT_INTERVAL": "30s"},
+			wantErr: "HEARTBEAT_INTERVAL",
+		},
+		testCase{
+			name:    "heartbeat greater than lease TTL",
+			env:     map[string]string{"LEASE_TTL": "30s", "HEARTBEAT_INTERVAL": "31s"},
+			wantErr: "HEARTBEAT_INTERVAL",
+		},
+		testCase{
+			name: "heartbeat less than lease TTL",
+			env:  map[string]string{"LEASE_TTL": "30s", "HEARTBEAT_INTERVAL": "10s"},
+			check: func(t *testing.T, cfg config.WorkerConfig) {
+				if cfg.LeaseTTL != 30*time.Second || cfg.HeartbeatInterval != 10*time.Second {
+					t.Errorf("LeaseTTL = %s, HeartbeatInterval = %s, want 30s and 10s",
+						cfg.LeaseTTL, cfg.HeartbeatInterval)
+				}
+			},
+		},
+	)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DATABASE_URL", "postgres://example/db")
+			clearS3Env(t)
+			clearWorkerEnv(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+
+			cfg, err := config.LoadWorker()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("LoadWorker() error = %v, want error containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadWorker() error = %v", err)
+			}
+			if tc.check != nil {
+				tc.check(t, cfg)
+			}
+		})
 	}
 }
