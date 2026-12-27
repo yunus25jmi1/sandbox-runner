@@ -1310,3 +1310,89 @@ Observed (all exit 0):
 - `make tf-fmt` and `make tf-validate`: both exit 0, `Success! The configuration
   is valid.` for root and `bootstrap/`.
 - Shellcheck v0.10.0 on `scripts/deploy.sh` and `scripts/failover.sh`: clean.
+
+
+## M4-T0 — Claim-throughput benchmark
+
+Date: 2026-12-21. Files added/changed: `internal/store/bench_test.go` (new, package
+`store_test`), `internal/testutil/db.go` (`NewDB`, `SeedTenant`, `SeedJobs`, and
+`admin` now accept `testing.TB` so tests and benchmarks share the fixtures; no
+signature or behavior change for existing `*testing.T` callers), and this entry.
+
+Benchmark design:
+
+- `BenchmarkClaimJobs/workers=1` and `BenchmarkClaimJobs/workers=8`, both backed by
+  the package `TestMain` scratch database (real Postgres, real migrations) via
+  `testutil.NewDB`.
+- Each op seeds 10,000 queued jobs with `testutil.SeedJobs` while `b.StopTimer()`
+  and drains them while the timer runs. Each seed uses a fresh tenant, so every op
+  starts from an empty queued set for that tenant; the drain also asserts the
+  claimed set equals the seeded set exactly (no misses, no duplicates, no foreign
+  jobs).
+- Batch size 100 (`ClaimJobs(ctx, workerID, 100, 60s)`). One worker claims 100
+  batches sequentially; 8 goroutines with distinct worker IDs claim concurrently
+  until `ClaimJobs` returns zero jobs. The 60s TTL exceeds the drain time so no
+  lease expires during a measured op.
+- Reported metrics: `jobs/s` (10,000 / mean op duration), `ms/batch` (mean op
+  duration / mean batches), and for `workers=8` `ms/worker-batch` (wall-clock
+  duration a single worker observes per batch while the other 7 claim concurrently,
+  i.e. duration / (batches / 8)). A partial drain fails the benchmark.
+
+Environment: Darwin 24.6.0 (macOS) amd64, 13th Gen Intel(R) Core(TM) i5-13450HX,
+Go 1.27.5, Docker CLI context `colima` (x86_64 VM), Postgres image
+`postgres:17-alpine` (compose service `postgres`). `docker compose up -d postgres`
+could not be run in this isolated worktree because the worktree's compose project
+name differs and port 5432 is already published by another running
+`postgres:17-alpine` container; the benchmark ran against that real Postgres 17
+instance at the standard DSN.
+
+Verify sequence:
+
+```bash
+docker compose up -d postgres
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+go test -run '^$' -bench '^BenchmarkClaimJobs$' -benchtime=5s -count=3 ./internal/store/
+test -z "$(gofmt -l .)" && go vet ./...
+```
+
+Observed benchmark output (exact, `-count=3`, exit 0):
+
+```text
+goos: darwin
+goarch: amd64
+pkg: sandbox-runner/internal/store
+cpu: 13th Gen Intel(R) Core(TM) i5-13450HX
+BenchmarkClaimJobs/workers=1-16         	       3	2063970110 ns/op	      4870 jobs/s	        20.53 ms/batch
+BenchmarkClaimJobs/workers=1-16         	       3	1754748266 ns/op	      5722 jobs/s	        17.48 ms/batch
+BenchmarkClaimJobs/workers=1-16         	       4	1788620590 ns/op	      5605 jobs/s	        17.84 ms/batch
+BenchmarkClaimJobs/workers=8-16         	      12	 594000200 ns/op	     16932 jobs/s	         5.697 ms/batch	        45.58 ms/worker-batch
+BenchmarkClaimJobs/workers=8-16         	       9	 610797803 ns/op	     16464 jobs/s	         5.865 ms/batch	        46.92 ms/worker-batch
+BenchmarkClaimJobs/workers=8-16         	      12	 516372014 ns/op	     19458 jobs/s	         4.994 ms/batch	        39.95 ms/worker-batch
+PASS
+ok  	sandbox-runner/internal/store	126.272s
+```
+
+Summary:
+
+| Case | jobs/s (3 runs) | approx per-batch claim latency |
+| --- | --- | --- |
+| workers=1 | 4870, 5722, 5605 (mean ~5399) | 20.53, 17.48, 17.84 ms/batch |
+| workers=8 | 16932, 16464, 19458 (mean ~17618) | 5.70, 5.87, 4.99 ms/batch (~3.1x single-worker throughput); per-worker wall-clock 39.95–46.92 ms/worker-batch |
+
+Checks:
+
+- `go vet ./...` → exit 0, no output.
+- `test -z "$(gofmt -l .)"` → verified clean for the changed files (`gofmt -l
+  internal/store/bench_test.go internal/testutil/db.go` printed nothing).
+- `go test -run '^$' -count=1 ./...` → every package's test files compile, including
+  all existing `*testing.T` callers of `testutil.NewDB`, `SeedTenant`, and
+  `SeedJobs`.
+
+Recorded deviations:
+
+- The exact compose command could not be issued from this worktree because port
+  5432 was already held by another running `postgres:17-alpine` container in the
+  same Colima Docker context; measurements used that live Postgres 17 instance via
+  `TEST_DATABASE_URL`. No numbers were fabricated.
+- `-benchtime=5s` yields a small `b.N` (3–4 for one worker, 9–12 for eight) because
+  one op drains 10,000 rows; the three `-count=3` samples are all reported above.
