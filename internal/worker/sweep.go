@@ -24,11 +24,12 @@ func (w *Worker) sweepOnce(ctx context.Context) error {
 		if err != nil {
 			return false, err
 		}
-		if job.Status == "succeeded" || job.Status == "failed" {
-			// Terminal jobs own no container.
+		if job.Status != "leased" && job.Status != "running" {
+			// Only a live attempt owns a container: terminal jobs and queued
+			// jobs (no active attempt) must have theirs removed.
 			return false, nil
 		}
-		// Keep only the current live attempt of a non-terminal job.
+		// Keep only the current live attempt of a leased or running job.
 		return job.Attempts == ref.Attempt, nil
 	})
 	if err != nil {

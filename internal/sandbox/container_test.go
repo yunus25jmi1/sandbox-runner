@@ -3,7 +3,9 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -59,5 +61,77 @@ func TestSweepKeepErrorStopsSweep(t *testing.T) {
 	}
 	if len(fake.removed) != 0 {
 		t.Fatalf("removed = %v, want none", fake.removed)
+	}
+}
+
+// TestDockerListContainersMalformedAttemptLabel guards ListContainers against
+// one bad container aborting the whole sweep: a missing or unparseable
+// sandbox.attempt label yields the safe sentinel Attempt -1 so the keep
+// predicate rejects and removes it, while valid containers are still listed.
+func TestDockerListContainersMalformedAttemptLabel(t *testing.T) {
+	tests := []struct {
+		name      string
+		labels    string
+		wantRef   ContainerRef
+		wantJobID string
+	}{
+		{
+			name:      "unparseable attempt",
+			labels:    `{"app":"sandbox-runner","sandbox.job_id":"job-bad","sandbox.attempt":"not-a-number"}`,
+			wantRef:   ContainerRef{ID: "ctr-bad", JobID: "job-bad", Attempt: -1},
+			wantJobID: "job-bad",
+		},
+		{
+			name:      "missing attempt",
+			labels:    `{"app":"sandbox-runner","sandbox.job_id":"job-bad"}`,
+			wantRef:   ContainerRef{ID: "ctr-bad", JobID: "job-bad", Attempt: -1},
+			wantJobID: "job-bad",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `[` +
+				`{"Id":"ctr-bad","Labels":` + tt.labels + `},` +
+				`{"Id":"ctr-good","Labels":{"app":"sandbox-runner","sandbox.job_id":"job-good","sandbox.attempt":"2"}}` +
+				`]`
+			var deleted []string
+			cli := newTestDockerClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/json"):
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(body))
+				case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/containers/"):
+					deleted = append(deleted, r.URL.Path[strings.LastIndex(r.URL.Path, "/containers/")+len("/containers/"):])
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+
+			containers := dockerContainers{cli: cli}
+			refs, err := containers.ListContainers(context.Background())
+			if err != nil {
+				t.Fatalf("ListContainers() error = %v, want nil", err)
+			}
+			wantRefs := []ContainerRef{
+				tt.wantRef,
+				{ID: "ctr-good", JobID: "job-good", Attempt: 2},
+			}
+			if !reflect.DeepEqual(refs, wantRefs) {
+				t.Fatalf("ListContainers() = %+v, want %+v", refs, wantRefs)
+			}
+
+			// The keep predicate mirrors the worker: only a positive live
+			// attempt is kept, so the -1 sentinel is swept.
+			if err := sweep(context.Background(), containers, func(ref ContainerRef) (bool, error) {
+				return ref.JobID == "job-good" && ref.Attempt == 2, nil
+			}); err != nil {
+				t.Fatalf("sweep() error = %v", err)
+			}
+			if !reflect.DeepEqual(deleted, []string{"ctr-bad"}) {
+				t.Fatalf("deleted containers = %v, want [ctr-bad]", deleted)
+			}
+		})
 	}
 }
