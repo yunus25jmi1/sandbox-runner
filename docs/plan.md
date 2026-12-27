@@ -1,7 +1,8 @@
 # Implementation Plan — sandbox-runner
 
-**Status**: approved — 2026-12-03 (revision 3). Implementation proceeds one task at a
-time; stop at the end of every milestone for review.
+**Status**: approved — 2026-12-03 (revision 3); revised 2026-12-28 (revision 4: gVisor
+runtime, M3-T5b). Implementation proceeds one task at a time; stop at the end of every
+milestone for review.
 **Inputs**: `AGENTS.md`, `docs/spec.md`, `db/migrations/` (`001_init.sql` was already
 applied and lifecycle-verified against PostgreSQL 17; the proof is committed in
 `db/validation/001_lifecycle.sql`; `002_queued_not_started.sql` was added after the M1
@@ -129,6 +130,7 @@ and justify it in the task's verification entry.
 | 24 | M0 lifecycle proof is committed as `db/validation/001_lifecycle.sql` (wrapped in `BEGIN`/`ROLLBACK`) and run by `make db-check`. | A proof in `/tmp` is not reproducible; rollback keeps it re-runnable. |
 | 25 | `WORKER_CONCURRENCY` is configurable per node, default `1`. | M3-T6 may raise it only with recorded before/after numbers. |
 | 26 | Job images are pinned to multi-arch manifest-list digests. | A per-arch digest breaks the ARM worker with `exec format error`. |
+| 27 | Job containers run under gVisor (`runsc`); a worker with no registered `runsc` fails at startup and never falls back to `runc`. | Docker shares the host kernel; gVisor serves job syscalls in a userspace kernel, supports arm64, and needs no KVM. Firecracker and Kata need KVM, which OCI VM shapes do not expose (M3-T5b). |
 
 ### 0.6 Environment and tooling
 
@@ -931,7 +933,8 @@ milestone is reported for review. **Stop here.**
 Goal: the same binaries run on real OCI Always Free infrastructure, private, behind a
 10 Mbps load balancer, and survive a cross-VM worker kill.
 
-**Gate**: `terraform validate` and an explicitly approved `apply`; a cross-VM SIGKILL
+**Gate**: `terraform validate` and an explicitly approved `apply`; every job container
+created under the gVisor `runsc` runtime on both ARM workers; a cross-VM SIGKILL
 failover between the two ARM workers in which the killed worker stays masked until the
 surviving worker completes attempt 2; a k6 run of 1,000 submissions recording
 throughput, p50/p99 API latency, and `queue_to_marked_running` latency (queue to
@@ -957,6 +960,13 @@ these answers.
 5. **Worker concurrency — `WORKER_CONCURRENCY` default `1`.** It is bumped only in M3-T6,
    and only if `queue_to_marked_running` latency bottlenecks the 8 rps k6 target, with
    before/after numbers recorded in `docs/verification.md`.
+6. **Sandbox runtime — gVisor `runsc`, adopted in M3-T5b.** The M2 isolation flags stay;
+   only the runtime changes. Docker alone shares the host kernel, which is the residual
+   risk for tenant-supplied images. gVisor's `systrap` platform runs inside a VM without
+   KVM and publishes arm64 compatibility; Firecracker and Kata both require KVM, which
+   OCI VM shapes do not expose, so they cannot meet the Always Free target. The runtime
+   is not an env knob: a missing `runsc` is a startup error, never a silent fall back to
+   `runc`. M3-T6 records the measured overhead.
 
 For every M3 task below, `make tf-validate` must also pass `terraform fmt -check`.
 
@@ -1076,6 +1086,8 @@ public IP on any compute resource.
 Three VMs, private, correct shapes and boot volumes. No LB, no TLS yet. Postgres listens
 only on the private subnet and authenticates only API/worker NSG sources. Secrets are
 interpolated into user data at plan time (accepted risk per M3-T0) and never printed.
+The worker VMs install Docker Engine here; M3-T5b adds gVisor `runsc` to both worker
+cloud-init templates and makes it the only job runtime.
 
 **Verify**
 
@@ -1098,7 +1110,8 @@ make tf-validate
   via pinned `mc` using a mode-600 `--env-file`; creates object PARs and writes them to a
   mode-600, gitignored `dist/pars.env`; **prints only the path**, never a URL. Runs
   `./migrate` on ARM-1 over Bastion SSH before restarting any worker. Uses
-  `set -euo pipefail`.
+  `set -euo pipefail`. M3-T5b adds a `runsc` preflight: refuse to restart a worker whose
+  Docker daemon does not list the runtime.
 - Create `scripts/failover.sh` — the victim is ARM-2's worker, and ARM-1's worker stays
   stopped until after the kill so it cannot claim the job instead of ARM-2. ARM-2 is
   masked around the SIGKILL so `Restart=always` cannot bring it back or let it claim
@@ -1216,6 +1229,59 @@ make tf-validate
 
 ---
 
+### M3-T5b — gVisor sandbox runtime
+
+**Files**
+
+- Update `internal/sandbox/spec.go` — `config(spec)` takes the runtime name and sets
+  `container.HostConfig.Runtime` to it. Isolation flags, labels, tmpfs, limits, and the
+  log driver do not change: gVisor replaces the runtime, not the contract.
+- Update `internal/sandbox/runner.go` — `NewRunner(cli, runtime)` stores the runtime.
+  There is no default and no fallback: the caller states the runtime explicitly.
+- Create `internal/sandbox/runtime.go` — `RequireRuntime(ctx, cli, name) error` calls
+  `cli.RuntimeList` and returns an error naming the runtime when it is absent.
+- Update `cmd/worker` — construct the runner with `"runsc"` and call `RequireRuntime`
+  before the first claim; on error, log and exit non-zero. The worker has no env knob for
+  the runtime.
+- Update `internal/sandbox/runner_test.go` — assert `HostConfig.Runtime` equals the
+  constructor value; add a `RequireRuntime` test with a fake Docker client whose
+  `RuntimeList` omits `runsc`.
+- Update `infra/oci/cloud-init/postgres-worker1.yaml` and `worker2.yaml` — install the
+  pinned gVisor release for arm64, run `runsc install`, restart Docker, and assert in the
+  boot script that `docker info` lists `runsc`. Same `$${...}` rule as M3-T3.
+- Update `scripts/deploy.sh` — preflight `docker info --format '{{json .Runtimes}}'` on
+  the target worker and refuse to restart it when `runsc` is absent.
+- Update `tests/integration` — construct the runner with `"runc"` explicitly. gVisor does
+  not run on the macOS Docker daemon, so the local M2-T4/T5 proofs keep exercising the
+  isolation flags under runc; the `runsc` proof runs on the ARM workers in M3-T6.
+- Update `docs/verification.md` — record the unit output and the local suite result.
+
+**Scope**
+
+Runtime selection and worker fail-closed startup only. No API, schema, or store change.
+Job images stay pinned by multi-arch manifest-list digest. The deployed worker creates
+every job container under `runsc`; a daemon without it stops the worker and never
+creates a container under `runc`. Firecracker and Kata are out: both require KVM, which
+OCI VM shapes do not expose (M3-T0.6). Overhead is measured in M3-T6, not here.
+
+**Verify**
+
+```bash
+go test -race -count=1 ./internal/sandbox/ ./internal/worker/
+go test -race -count=1 -tags=integration ./...
+go build ./... && go vet ./... && test -z "$(gofmt -l .)"
+make tf-validate
+```
+
+Pass: the runtime-assertion and missing-runtime tests pass; the full tagged suite passes
+with the local runner on `runc`; `cmd/worker` compiles with `runsc` wired in; the
+cloud-init templates still render with no `${`/`%{` markers; `make tf-validate` is green.
+
+**Done when** the worker refuses to start without `runsc`, every deployed job container
+requests `runsc`, and local tests say `runc` out loud rather than defaulting to it.
+
+---
+
 ### M3-T6 — Apply, seed, cross-VM failover, k6 benchmark
 
 **Files**
@@ -1259,6 +1325,14 @@ Pass:
 
 - `terraform plan -detailed-exitcode` reports 0 drift after apply.
 - Rendered user data contains no `var.`/`path.`/`local.` placeholder on either ARM node.
+- Sandbox runtime: `runsc --version` and `docker info --format '{{json .Runtimes}}'`
+  recorded on ARM-1 and ARM-2; the attempt-1 orphan's
+  `docker inspect --format '{{.HostConfig.Runtime}}'` reports `runsc`, so the failover
+  proof is on the gVisor path, not runc.
+- OOM reporting under gVisor: submit an over-limit job on one ARM worker and record
+  whether the result is `oom_killed`. If gVisor does not surface `OOMKilled`, record the
+  observed `failure_reason` as an accepted difference and open a task; do not claim the
+  M2-T5 proof holds under `runsc` without evidence.
 - Failover: ARM-2 is masked and not active from the SIGKILL until ARM-1 has completed
   attempt 2; the job reaches `attempts=2`, `succeeded`, `exit_code=0` with a
   `worker_id` identifying ARM-1 (hostname prefix and different from the attempt-1
@@ -1288,8 +1362,9 @@ infrastructure.
 make tf-plan    # -detailed-exitcode must be 0 (no drift)
 ```
 
-**Done when** there is no drift, the benchmark numbers are in the repo, and the milestone
-is reported for review. **Stop here.**
+**Done when** there is no drift, the benchmark numbers are in the repo (recorded with the
+gVisor runtime), the runtime evidence from M3-T6 is in `docs/verification.md`, and the
+milestone is reported for review. **Stop here.**
 
 ---
 
@@ -1372,15 +1447,17 @@ Required sections, each grounded in this repo rather than generic prose:
    the client's `Idempotency-Key`; `payload_hash` turns a reused key with a changed body
    into a 409 rather than a silent wrong replay. State plainly that a job can run twice
    and what that implies for user code.
-3. **Isolation** — the exact container flags and what each one blocks, plus the residual
-   risk (shared kernel; no gVisor in v1).
+3. **Isolation** — the exact container flags and the gVisor `runsc` runtime, what each
+   blocks, and the residual risk (shared Docker daemon and cgroup boundary; Firecracker
+   rejected for lack of KVM).
 4. **Measured numbers** — k6 throughput, POST p50/p99, GET p50/p99,
    `queue_to_marked_running` (queue to `MarkRunning`, including claim + `MarkRunning`
    overhead, not container create/start) from M3-T6, with the host shapes and network
    (10 Mbps LB) that produced them.
 5. **10x bottlenecks** — ranked: single Postgres writer, claim-query contention and
-   connection count, Docker create/start latency, log upload bandwidth, the 10 Mbps LB,
-   no HA/failover, one worker per ARM node. For each: the first metric that would show
+   connection count, Docker create/start latency (including gVisor startup), log upload
+   bandwidth, the 10 Mbps LB, no HA/failover, one worker per ARM node. For each: the
+   first metric that would show
    it and the cheapest fix.
 6. **Reaping and heartbeats** — the three `Sweep` modes (claim path keeps every other
    job's container and only the current attempt of the claimed job; reclaim removes only
@@ -1517,6 +1594,12 @@ All of M3-T0 is settled (see that task), and the last cosmetic question is resol
       have NAT egress 443 for `apt-get`/`docker pull`.
 - [ ] Images are pre-pulled and inspected; `Run` never pulls.
 - [ ] Every test and deployed image uses a multi-arch manifest-list digest.
+- [ ] Every deployed job container is created with `Runtime=runsc`; `cmd/worker` refuses
+      to start when the runtime is missing and never falls back to `runc`.
+- [ ] `internal/sandbox` has no runtime default: tests pass `runc` (or `runsc`) explicitly
+      to `NewRunner`.
+- [ ] M3-T6 records `runsc` evidence for both ARM nodes and the gVisor `OOMKilled`
+      behavior, and does not claim the local runc OOM proof holds unchanged.
 - [ ] `deploy.sh` prints no secret and no PAR URL.
 - [ ] Worker config rejects `WORKER_POLL_INTERVAL <= 0`, `LEASE_TTL <= 0`,
       `HEARTBEAT_INTERVAL <= 0`, `HEARTBEAT_INTERVAL >= LEASE_TTL`, and non-positive
@@ -1570,3 +1653,25 @@ this revision and set `NODE_EXTRA_CA_CERTS` for the reviewer environment.
 
 
 
+
+### 5.7 Revision-4 change log
+
+Revision 4 changes one locked decision after a research pass on sandbox isolation. It
+does not renumber or reopen earlier tasks.
+
+| Change | Where it landed |
+| --- | --- |
+| Job containers run under gVisor (`runsc`) instead of runc | §0.5 #27, M3-T0.6, M3-T5b, `docs/spec.md` §9, `AGENTS.md` hard rules, `docs/project-context.md` §7.2 |
+| Worker fails closed when `runsc` is not registered; no runtime env knob | M3-T5b (`cmd/worker`, `internal/sandbox/runtime.go`) |
+| gVisor installed and asserted in worker cloud-init; `deploy.sh` preflight | M3-T3, M3-T4, M3-T5b |
+| `runsc` evidence and gVisor OOM behavior recorded on real VMs | M3-T6 pass criteria, M3-T7 gate |
+| Firecracker/Kata rejected (KVM unavailable on OCI VM shapes) | M3-T0.6, `docs/spec.md` §9 |
+
+Sources for the decision: gVisor platform and arm64 documentation
+(<https://gvisor.dev/docs/user_guide/platforms/>, arm64 compatibility page) and its
+adopters list (<https://gvisor.dev/users/>, which names Anthropic, Ant Group and Tines);
+the Firecracker README, which states the KVM requirement
+(<https://github.com/firecracker-microvm/firecracker>). The claim that OCI VM shapes do
+not expose `/dev/kvm` was not confirmed from Oracle documentation; M3-T6 checks
+`ls -l /dev/kvm` on ARM-1 and records it. If a shape does expose KVM, Firecracker becomes
+possible but is still not adopted in v1.

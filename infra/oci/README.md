@@ -65,6 +65,22 @@ make tf-apply
 `apply` can create billable resources if the tenancy leaves the Always Free
 limits. Review `make tf-plan` first and get explicit approval before apply.
 
+### 5. Sandbox runtime (gVisor)
+
+Both ARM workers install gVisor `runsc` in cloud-init and register it with
+Docker. The worker exits at startup when the daemon does not list it; it never
+falls back to `runc`.
+
+```bash
+ssh arm1 'runsc --version && docker info --format "{{json .Runtimes}}"'
+ssh arm2 'runsc --version && docker info --format "{{json .Runtimes}}"'
+ssh arm1 'docker inspect --format "{{.HostConfig.Runtime}}" \
+  $(docker ps -q --filter label=app=sandbox-runner)'
+```
+
+`scripts/deploy.sh` runs the same preflight before restarting a worker. gVisor
+does not run on the macOS Docker daemon, so local tests pass `runc` explicitly.
+
 ## Single-operator rule
 
 The S3-compatible backend has **no state locking**. Exactly one operator runs
@@ -77,7 +93,7 @@ The S3-compatible backend has **no state locking**. Exactly one operator runs
 | `versions.tf`, `providers.tf`, `backend.tf` | Terraform/provider pins, OCI provider, S3-compatible state |
 | `variables.tf`, `terraform.tfvars.example` | Inputs (credentials-free in git) |
 | `network.tf`, `security.tf`, `bastion.tf`, `logging.tf`, `storage.tf` | VCN, subnets, gateways, NSGs, flow logs, buckets |
-| `compute.tf`, `cloud-init/` | Three private VMs and cloud-init templates |
+| `compute.tf`, `cloud-init/` | Three private VMs; cloud-init templates (Docker and gVisor `runsc` on the workers) |
 | `lb.tf`, `iam.tf` | Flexible LB with TLS; state/logs buckets and lifecycle rules |
 | `outputs.tf` | LB address and resource OCIDs |
 | `bootstrap/` | One-time IAM and state bucket module (local state) |

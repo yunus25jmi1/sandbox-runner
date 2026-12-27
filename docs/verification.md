@@ -1170,6 +1170,11 @@ No OCI credentials were used and no cloud resource was created or changed.
 check, deploy, failover, and k6 are M3-T6/T7 work: they need OCI credentials
 and explicit approval for apply.
 
+Plan revision 4 added **M3-T5b (gVisor `runsc` runtime)** after this validation.
+It is not implemented yet: the worker cloud-init templates and `deploy.sh` will
+change and must be re-validated in that task, and the `runsc` evidence is
+M3-T6 work. Nothing below claims gVisor was verified.
+
 ### M3-T1 — Terraform scaffold and remote state
 
 Files: `infra/oci/{versions,providers,backend,variables}.tf`,

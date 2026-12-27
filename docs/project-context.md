@@ -15,7 +15,7 @@ moves through it, what exists today, what has been proven, and what remains.
 **sandbox-runner** is a distributed, sandboxed job-execution service. A client submits a
 containerized command (image, argv, env, stdin, resource limits, timeout) over HTTP; the
 service durably queues it in PostgreSQL and a pool of workers executes it inside a
-Docker sandbox with a strict isolation contract. The design target is **OCI Always Free
+gVisor-sandboxed container with a strict isolation contract. The design target is **OCI Always Free
 infrastructure**: one AMD API VM, two ARM worker VMs, a 10 Mbps load balancer, and
 PostgreSQL on ARM-1.
 
@@ -25,14 +25,14 @@ PostgreSQL on ARM-1.
 | --- | --- | --- |
 | M1 — API + PostgreSQL lease queue (local) | store, API, rate limit, metrics, seed | **done** — M1-T1…M1-T6 committed; gate green; post-gate audit fixes committed (`5f04514`) |
 | M2 — Docker sandbox + failure proofs (local) | sandbox runner, worker loop, object storage, SIGKILL/OOM proofs, review | **done** — M2-T1…M2-T6 committed; M2-T6 gate green; review in [`docs/reviews/m2-production-paranoia.md`](reviews/m2-production-paranoia.md) (21 `pass`, 1 `fixed in 973a412`, 1 `accepted risk` deferred to M3-T4, 0 open `fail`) |
-| M3 — OCI Terraform + benchmark | network, compute, LB/TLS, deploy, failover, k6 | **pending** — M3-T0 decisions settled in `docs/plan.md`; M3-T1…M3-T7 not started |
+| M3 — OCI Terraform + benchmark | network, compute, LB/TLS, deploy, failover, k6, gVisor `runsc` | **in progress** — M3-T0 decisions settled and M3-T1…M3-T5 validated locally (no credentials, no apply); M3-T5b (gVisor runtime) and M3-T6/T7 pending |
 | M4 — Architecture doc + optional eval client | `docs/architecture.md`, `cmd/eval` | **pending** — M4-T0 (claim-throughput measurement) defined before M4-T1 |
 
 **Guiding constraints**
 
 - Postgres is the source of truth; execution is **at-least-once**, never exactly-once.
 - No Redis, Kafka, ORM, or speculative abstractions. Go 1.27 + chi + pgx/v5 + Docker
-  Engine API + minio-go + Prometheus client.
+  Engine API (gVisor `runsc` runtime) + minio-go + Prometheus client.
 - One task at a time, each ending at a verification gate recorded in
   `docs/verification.md`; stop after the gate.
 - OCI apply is gated on explicit human approval (billable if out of free tier).
@@ -68,7 +68,7 @@ PostgreSQL on ARM-1.
                                          │ Docker Engine API
                                          │ (10s bound per call)
                          ┌───────────────▼─────────────────────┐
-                         │ isolated container                  │
+                         │ gVisor-sandboxed container (runsc)  │
                          │ --network=none, read-only rootfs,   │
                          │ cap-drop ALL, non-root 65534:65534… │
                          └─────────────────────────────────────┘
@@ -116,7 +116,7 @@ before/after numbers recorded.
 | `cmd/worker` | claim → sweep → run → heartbeat → upload → complete loop; private metrics listener | done (M2-T2) |
 | `internal/api` | routing, auth, validation, idempotency, rate limit, metrics, error envelope, presigned log redirect | done (M1-T4/T5, M2-T3) |
 | `internal/store` | **all SQL**; pool, tenants/API keys, submit/get, claim/heartbeat/mark-running/complete/reclaim | done |
-| `internal/sandbox` | Docker isolation config, runner, log capture/demux, `Sweep` | done (M2-T1, deadlines M2-T6) |
+| `internal/sandbox` | gVisor/Docker isolation config, runner, log capture/demux, `Sweep` | done (M2-T1, deadlines M2-T6); `runsc` runtime in M3-T5b |
 | `internal/worker` | claim loop, execution, heartbeat, reclaim, three sweep modes, worker metrics | done (M2-T2) |
 | `internal/objstore` | S3-compatible `PutLog` / `PresignGet` (minio-go, path-style) | done (M2-T3) |
 | `internal/config` | env loading; `Load()` (API), `LoadWorker()`, `DatabaseURL()`, shared S3 config | done |
@@ -544,13 +544,21 @@ M3-T6 requires explicit human approval because `apply` can create billable resou
 
 ### 7.2 Isolation contract (implemented in `internal/sandbox/spec.go`)
 
-Docker jobs run with: `--network=none`, read-only root filesystem, `cap-drop ALL`,
-`no-new-privileges`, non-root `65534:65534`, explicit CPU/memory/PIDs limits
-(`Memory == MemorySwap` so swap is disabled), `Init=true`, a hard timeout with SIGKILL,
-tmpfs `/tmp` (`rw,noexec,nosuid,size=64m`), no bind mounts, devices, ports, or
-privileged mode, `AutoRemove=false`, log driver `none` (attach-capture instead), and
-mandatory labels `app=sandbox-runner`, `sandbox.job_id`, `sandbox.attempt`. Residual
-risk: the shared host kernel; no gVisor or Firecracker in v1.
+Job containers run under the **gVisor runtime (`runsc`)** with: `--network=none`,
+read-only root filesystem, `cap-drop ALL`, `no-new-privileges`, non-root `65534:65534`,
+explicit CPU/memory/PIDs limits (`Memory == MemorySwap` so swap is disabled),
+`Init=true`, a hard timeout with SIGKILL, tmpfs `/tmp`
+(`rw,noexec,nosuid,size=64m`), no bind mounts, devices, ports, or privileged mode,
+`AutoRemove=false`, log driver `none` (attach-capture instead), and mandatory labels
+`app=sandbox-runner`, `sandbox.job_id`, `sandbox.attempt`.
+
+gVisor interposes a userspace kernel between the workload and the host, so the Linux
+syscall surface a job can reach is not the node's kernel. A worker that cannot find a
+registered `runsc` runtime fails at startup; it never falls back to `runc`. Residual
+risk: the shared Docker daemon and cgroup boundary, not the syscall ABI.
+Firecracker and Kata Containers are rejected because both require KVM, which OCI VM
+shapes do not expose. The decision and its sources are recorded in `docs/plan.md`
+M3-T5b.
 
 ### 7.3 Security decisions
 

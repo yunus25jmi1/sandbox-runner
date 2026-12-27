@@ -7,8 +7,8 @@ Related: `AGENTS.md`, `docs/plan.md`, `db/migrations/001_init.sql`,
 
 ## 1. Purpose
 
-Run untrusted, short-lived commands in isolated Docker containers with a hard timeout and
-resource limits. PostgreSQL is the only queue and source of truth. Workers lease jobs with
+Run untrusted, short-lived commands in gVisor-sandboxed containers with a hard timeout
+and resource limits. PostgreSQL is the only queue and source of truth. Workers lease jobs with
 `SELECT ... FOR UPDATE SKIP LOCKED`, heartbeat the lease, and reclaim expired leases.
 
 ## 2. Scope
@@ -17,7 +17,7 @@ In scope for v1:
 
 - Tenant-scoped job submission, lookup, and log retrieval.
 - At-least-once execution with idempotent submission.
-- Docker isolation, resource limits, hard timeout, capped logs.
+- gVisor (`runsc`) isolation, resource limits, hard timeout, capped logs.
 - Local development on one host; OCI Always Free deployment (1 API VM, 2 worker VMs).
 - Optional evaluation client (`cmd/eval`) that submits trajectories, decoupled from the core.
 
@@ -257,6 +257,7 @@ Every container:
 
 | Control | Value |
 |---|---|
+| Runtime | gVisor `runsc`; the worker refuses to start when it is not registered |
 | Network | `none` |
 | Root filesystem | read-only |
 | Capabilities | drop `ALL` |
@@ -272,6 +273,12 @@ Every container:
 | Auto-remove | disabled (inspect `OOMKilled`; worker removes explicitly) |
 | Log driver | `none`; stdout/stderr captured over attach |
 | Timeout | `context.WithTimeout(timeout_seconds)`, then SIGKILL |
+
+The runtime is gVisor (`runsc`), not `runc`: job syscalls are served by a userspace
+kernel instead of the host kernel, so a kernel-surface escape in one container cannot
+reach the node or another tenant. The remaining host-surface risk is the still-shared
+cgroup/daemon boundary, not the Linux syscall ABI. Firecracker and Kata are rejected:
+both require KVM, which OCI VM shapes do not expose.
 
 Result mapping precedence: timeout → `timed_out`; else `OOMKilled` → `oom_killed`; else
 exit code 0 → `succeeded`; else non-zero → `failed`/`nonzero_exit`; Docker/API failure →
@@ -321,7 +328,8 @@ Per-tenant token bucket, applied only to `POST /v1/jobs`; reads are unlimited. D
 - Live log streaming/SSE, log search, or log download other than presigned GET.
 - Listing/filtering jobs (`GET /v1/jobs`), pagination.
 - Private registry credentials; tag-to-digest resolution; building images per job.
-- gVisor/Firecracker; multi-region; HA control plane; Postgres backups/failover.
+- Firecracker/Kata microVMs (they need KVM, which the OCI VM shapes do not expose);
+  multi-region; HA control plane; Postgres backups/failover.
 - Web UI, dashboards, alerts, tenant self-service keys.
 - Output artifacts beyond stdout/stderr; per-job network egress.
 - Idempotency-key expiry; job retention/partitioning.
@@ -341,3 +349,6 @@ These were chosen for v1 and are called out for explicit review:
 7. `cmd/migrate` is a separate binary; the API never runs DDL on startup.
 8. TLS at the OCI load balancer uses an operator-supplied certificate; HTTP redirects to
    HTTPS. This is finalized in M3.
+9. Job containers run under gVisor (`runsc`), not `runc`, with the isolation flags in §9
+   unchanged. A worker that cannot find the runtime fails at startup. Implemented in
+   M3-T5b; M3-T6 records the runtime evidence and any `OOMKilled` difference.

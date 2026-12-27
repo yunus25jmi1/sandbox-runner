@@ -35,7 +35,7 @@ Sandboxed distributed job execution: Go 1.27 + PostgreSQL 17 + Docker; OCI Alway
 - Run `blast-radius` before editing `db/migrations/001_init.sql`, any HTTP shape, or any store signature.
 - No Redis/Kafka/ORM, no speculative abstractions, no unrequested features.
 - Postgres is the source of truth; execution is at-least-once, never exactly-once.
-- Docker jobs: `--network=none`, read-only rootfs, cap-drop ALL, no-new-privileges, non-root, explicit CPU/memory/PIDs limits, hard timeout, no bind mounts, log driver none.
+- Job containers run under the gVisor runtime (`runsc`) once M3-T5b lands; the runtime is an explicit constructor argument, never a silent default. Either way: `--network=none`, read-only rootfs, cap-drop ALL, no-new-privileges, non-root, explicit CPU/memory/PIDs limits, hard timeout, no bind mounts, log driver none. A deployed worker with no registered `runsc` fails at startup; never fall back to runc.
 - Never log secrets or full job payloads. Cap captured logs at 4 MiB.
 - `tmpdeps/` only resolved the skeleton dependency set. Delete it in M1-T1; later tasks add a dependency with a pinned `go get` when they first import it.
 
