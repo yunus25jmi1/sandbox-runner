@@ -227,6 +227,21 @@ func deadlineNewWorker(t *testing.T, st *store.Store, runner Runner, cfg Config,
 	return w
 }
 
+// deadlineSeedJob seeds one job with attempt headroom. A claim whose client-side
+// context expires can still commit on the server, spending an attempt without
+// running it; the default max_attempts=2 would let one such lost claim exhaust
+// the job, so the bounded-store tests allow up to the schema maximum of 5.
+func deadlineSeedJob(t *testing.T) string {
+	t.Helper()
+	jobID := testutil.SeedJobs(t, 1)[0]
+	rows, err := testutil.ExecAdmin(t,
+		`update jobs set max_attempts = 5 where id = $1::uuid`, jobID)
+	if err != nil || rows != 1 {
+		t.Fatalf("raise max_attempts for %s: rows=%d err=%v", jobID, rows, err)
+	}
+	return jobID
+}
+
 // A stalled claim times out, logs a warning, and the loop retries on the next
 // tick so the job still runs once the database lock is released. A claim whose
 // client context expires can still commit on the server when the lock releases
@@ -234,7 +249,7 @@ func deadlineNewWorker(t *testing.T, st *store.Store, runner Runner, cfg Config,
 // so this test enables reclaim with a short TTL instead of disabling it.
 func TestWorkerClaimStoreTimeout(t *testing.T) {
 	st := testutil.NewDB(t)
-	jobID := testutil.SeedJobs(t, 1)[0]
+	jobID := deadlineSeedJob(t)
 
 	runner := newDeadlineRunner()
 	cfg := deadlineTestConfig()
@@ -415,7 +430,7 @@ func TestWorkerCompleteJobStoreTimeout(t *testing.T) {
 func TestWorkerReclaimStoreTimeout(t *testing.T) {
 	st := testutil.NewDB(t)
 	ctx := context.Background()
-	jobID := testutil.SeedJobs(t, 1)[0]
+	jobID := deadlineSeedJob(t)
 
 	claimed := deadlineClaimSeeded(t, st, "setup-worker", map[string]bool{jobID: true})
 	if err := st.MarkRunning(ctx, claimed.ID, "setup-worker", claimed.Attempts); err != nil {
@@ -433,6 +448,19 @@ func TestWorkerReclaimStoreTimeout(t *testing.T) {
 	w := deadlineNewWorker(t, st, runner, cfg, logs)
 	h := startDeadlineWorker(t, w)
 
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		job, err := st.GetJobByID(context.Background(), jobID)
+		t.Logf("job at failure: %+v err=%v", job, err)
+		entries := logs.String()
+		if len(entries) > 4000 {
+			entries = entries[len(entries)-4000:]
+		}
+		t.Logf("worker log tail:\n%s", entries)
+	})
+
 	deadlinePoll(t, 15*time.Second, "reclaim timeout warning", func() bool {
 		return strings.Contains(logs.String(), "reclaim expired leases failed")
 	})
@@ -444,11 +472,13 @@ func TestWorkerReclaimStoreTimeout(t *testing.T) {
 
 	// A reclaim call that timed out can still commit on the server when the
 	// lock releases, so the requeued log line may never be emitted. Assert the
-	// job state instead: expired lease requeued, then claimed and succeeded on
-	// attempt 2.
+	// job state instead: expired lease requeued, then claimed and succeeded on a
+	// later attempt. attempts >= 2 requires a second claim, so it can only hold
+	// if the lease was requeued; an exact count would also fail whenever a
+	// bounded store call abandoned an attempt under load.
 	deadlinePoll(t, 15*time.Second, "requeued job to succeed on retry", func() bool {
 		job, err := st.GetJobByID(ctx, jobID)
-		return err == nil && job.Status == "succeeded" && job.Attempts == 2
+		return err == nil && job.Status == "succeeded" && job.Attempts >= 2
 	})
 
 	h.cancel()
