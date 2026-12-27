@@ -1,0 +1,19 @@
+[Unit]
+Description=sandbox-runner API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sandbox
+Group=sandbox
+EnvironmentFile=/etc/sandbox/env
+ExecStart=/opt/sandbox/bin/api
+Restart=always
+RestartSec=2s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
