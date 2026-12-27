@@ -1123,3 +1123,190 @@ docker ps -a --filter label=app=sandbox-runner
 Milestone gate: review file has no open `fail` rows (21 pass, 1 fixed in 973a412,
 1 accepted risk deferred to M3-T4); unit, integration, lint, and container-residue
 checks are green. Milestone 2 reported for review.
+
+## Post-M2-T6 follow-ups — review items 24 and 25
+
+Date: 2026-12-27. Imported from leftover worktrees: item 24 router error envelope
+(`internal/api/{errors,router}.go`, `internal/api/router_errors_test.go`) and item 25
+bounded worker store calls (`internal/worker/{worker,reclaim}.go`,
+`internal/worker/store_deadline_test.go`).
+
+Fixed flaky tests (root cause): a store query blocked on a lock can commit on the
+server after the client context times out (pgx cancel loses the race with commit), so
+the claim or reclaim did happen but the client saw a deadline error. `TestWorkerClaimStoreTimeout`
+now enables reclaim with a 2s lease so a late-committed lease is recovered by lease
+expiry; `TestWorkerReclaimStoreTimeout` asserts `succeeded` at attempt 2 instead of
+requiring the requeue log line, which a late-committing cancel suppresses.
+
+Verify:
+
+```bash
+docker compose up -d
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+export S3_ENDPOINT='http://localhost:9000' S3_ACCESS_KEY=minioadmin S3_SECRET_KEY=minioadmin
+go test -race -count=15 -tags=integration ./internal/worker/ -run 'TestWorker.*StoreTimeout|TestWorkerHeartbeatStoreTimeoutCancelsRun|TestWorkerStopHeartbeatWhileStoreBlocked'
+go test -race -count=1 ./...
+go test -race -count=1 -tags=integration ./...
+test -z "$(gofmt -l .)" && go vet ./...
+docker ps -a --filter label=app=sandbox-runner
+```
+
+Observed (all exit 0):
+
+- Stability run: `ok sandbox-runner/internal/worker 37.322s` (15 consecutive runs).
+- Unit: `ok` for `internal/api 7.809s`, `internal/config 1.044s`, `internal/ids 1.090s`,
+  `internal/sandbox 2.165s`, `internal/store 6.051s`, `internal/worker 10.195s`.
+- Integration: same packages plus `internal/objstore 1.646s` and
+  `tests/integration 128.679s`, all `ok`.
+- `gofmt -l .` prints nothing; `go vet ./...` clean.
+- `docker ps -a --filter label=app=sandbox-runner` prints the header only.
+
+## Milestone 3 — OCI Terraform (M3-T1…M3-T5, local validation)
+
+Date: 2026-12-27. Local Terraform tasks M3-T1 through M3-T5 are implemented and
+validated with Terraform 1.9.8 in Docker and provider `hashicorp/oci` 9.15.0.
+No OCI credentials were used and no cloud resource was created or changed.
+`make tf-init`, `make tf-plan`, `make tf-apply`, the VM `stat /etc/sandbox/env`
+check, deploy, failover, and k6 are M3-T6/T7 work: they need OCI credentials
+and explicit approval for apply.
+
+### M3-T1 — Terraform scaffold and remote state
+
+Files: `infra/oci/{versions,providers,backend,variables}.tf`,
+`infra/oci/terraform.tfvars.example`, `infra/oci/backend.hcl.example`,
+`infra/oci/bootstrap/*`, `infra/oci/README.md`; Makefile targets `tf-fmt`,
+`tf-init`, `tf-validate`, `tf-plan`, `tf-apply`.
+
+```bash
+make tf-fmt
+make tf-validate
+```
+
+Observed: both exit 0. `fmt -check -recursive` is clean; root and `bootstrap/`
+both print `Success! The configuration is valid.` No `*.tfstate*` or
+`.terraform/` file is tracked; `backend.hcl`, `terraform.tfvars`, `.terraform/`,
+and `dist/` are gitignored.
+
+### M3-T2 — Network, security lists, flow logs, bastion
+
+Files: `infra/oci/network.tf`, `security.tf`, `bastion.tf`, `logging.tf`,
+`storage.tf` (flow-log bucket), `outputs.tf`.
+
+```bash
+make tf-validate
+```
+
+Observed: exit 0, `Success! The configuration is valid.` for root and bootstrap.
+The VCN default security list has no rules; five NSGs carry the exact flows;
+private subnet has `prohibit_public_ip_on_vnic = true`.
+
+### M3-T3 — Compute and cloud-init
+
+Files: `infra/oci/compute.tf`, `infra/oci/cloud-init/{api,postgres-worker1,worker2}.yaml`,
+`infra/oci/variables.tf` (`db_password`, `api_key_hash`, S3 secret inputs),
+`infra/oci/outputs.tf` (instance OCIDs and private IPs).
+
+```bash
+make tf-validate
+```
+
+Observed: exit 0. Boot volumes are 47 GB each (3 × 47 = 141 GB).
+Rendered the three templates with `terraform console` using dummy values:
+no `${` or `%{` markers remain; all embedded `/bin/sh` scripts pass `sh -n`
+(5 scripts); rendered YAML parses with Ruby `YAML.load_stream` (3 files).
+
+### M3-T4 — Release artifacts, systemd units, deploy script
+
+Files: `systemd/sandbox-api.service`, `systemd/sandbox-worker.service`,
+`scripts/deploy.sh`, `scripts/failover.sh`; Makefile `release`;
+`infra/oci/storage.tf` (artifacts bucket + object PARs); `.gitignore` (`*.par`).
+
+```bash
+docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.10.0 scripts/deploy.sh scripts/failover.sh
+make release
+file dist/api-linux-amd64 dist/worker-linux-arm64 dist/migrate-linux-arm64
+make tf-validate
+```
+
+Observed: shellcheck exit 0; `make release` exit 0; `file` reports statically
+linked ELF x86-64 for `api-linux-amd64` and statically linked ELF ARM aarch64
+for `worker-linux-arm64` and `migrate-linux-arm64`; validate exit 0. `dist/`
+(including `dist/pars.env`, `dist/SHA256SUMS`) is gitignored. `deploy.sh` and
+`failover.sh` were not run: no VMs exist until M3-T6 apply.
+
+### M3-T5 — Load balancer, TLS, log lifecycle
+
+Files: `infra/oci/lb.tf`, `infra/oci/storage.tf` (logs bucket + 30-day
+lifecycle rules on `logs/` and `flowlogs/`), `infra/oci/outputs.tf`
+(`lb_public_ip`, `lb_url`), `infra/oci/bootstrap/main.tf` (app IAM user scoped
+to the logs bucket + customer secret key), certificate inputs in
+`infra/oci/variables.tf`.
+
+```bash
+make tf-validate
+```
+
+Observed: exit 0, `Success! The configuration is valid.` for root and bootstrap,
+no validation warnings. Backend set `api-backends` has exactly one backend:
+`api` at `10.0.2.10:8080`; session persistence is not configured.
+
+## Leftover-worktree imports and flake root-cause
+
+Date: 2026-12-27. Mined the five stale agent worktrees left by earlier sessions
+and landed their fixes. Commits: `c9cfdb4` (router envelope + bounded store
+calls), `efe00f8` (sweep reaps queued jobs; tolerant attempt label), `236d939`
+(worker interval validation), `bbfcdc3` (submit NUL/env-key validation),
+`503516c` (`testutil` accepts `testing.TB`), `d938684` (bounded-store test
+headroom), `d85d8b6` (M3-T1..M3-T5 infra). The worktrees were removed after
+mining; the M4-T0 claim benchmark stays parked.
+
+### Flake root-caused: TestWorkerReclaimStoreTimeout
+
+`TestWorkerReclaimStoreTimeout` failed 1 run in ~10 (`-count=10`, integration).
+The failure dump showed the job `failed` at `attempts=2` with `started_at`
+null and the worker log ending in `expired lease not requeued ... exhausted`.
+
+Cause: a claim whose client-side context expired (100 ms `StoreCallTimeout`)
+still committed on the server while the test's `ACCESS EXCLUSIVE` lock was
+released. That spent an attempt with nothing executed. `testutil.SeedJobs`
+uses the schema default `max_attempts=2`, so the requeued job had exactly one
+attempt left; the relic claim consumed it and the next reclaim exhausted it.
+The job therefore never ran attempt 2 and the poll could never see `succeeded`.
+
+Fix: `deadlineSeedJob` raises seeded `max_attempts` to the schema maximum of 5
+for the bounded-store tests, the reclaim assertion is `attempts >= 2` (a second
+claim can only follow a requeue), and a failing poll now dumps the job row and
+the worker log tail.
+
+Accepted risk (not fixed here): in production, a claim lost this way still
+spends an attempt. With `max_attempts=2` a single lost claim can fail a job
+that never executed. Reconciling a worker's own zombie `leased` rows (re-claim
+before expiry) is a design change, deferred.
+
+Verify:
+
+```bash
+docker compose up -d
+go test -race -count=1 ./...
+go test -race -count=1 -tags=integration ./...
+go test -race -count=20 -tags=integration ./internal/worker/ \
+  -run 'TestWorker.*StoreTimeout|TestWorkerHeartbeatStoreTimeoutCancelsRun|TestWorkerStopHeartbeatWhileStoreBlocked'
+test -z "$(gofmt -l .)" && go vet ./...
+make tf-fmt && make tf-validate
+docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.10.0 scripts/deploy.sh scripts/failover.sh
+docker ps -a --filter label=app=sandbox-runner
+```
+
+Observed (all exit 0):
+
+- Unit: `ok` for `internal/api 6.706s`, `internal/config 1.114s`,
+  `internal/ids 1.071s`, `internal/sandbox 2.256s`, `internal/store 4.703s`,
+  `internal/worker 8.244s`.
+- Integration: `ok` for `internal/api 5.839s`, `internal/config 1.059s`,
+  `internal/ids 1.043s`, `internal/objstore 1.139s`, `internal/sandbox 2.003s`,
+  `internal/store 4.490s`, `internal/worker 7.390s`, `tests/integration 114.557s`.
+- Stability: `ok sandbox-runner/internal/worker 66.726s` (20 consecutive runs).
+- `gofmt -l .` prints nothing; `go vet ./...` clean.
+- `make tf-fmt` and `make tf-validate`: both exit 0, `Success! The configuration
+  is valid.` for root and `bootstrap/`.
+- Shellcheck v0.10.0 on `scripts/deploy.sh` and `scripts/failover.sh`: clean.

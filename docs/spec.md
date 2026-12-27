@@ -2,7 +2,8 @@
 
 Status: draft for review — 2026-12-02
 Source of truth for: API shape, job state machine, lease semantics, isolation flags.
-Related: `AGENTS.md`, `docs/plan.md`, `db/migrations/001_init.sql`.
+Related: `AGENTS.md`, `docs/plan.md`, `db/migrations/001_init.sql`,
+`db/migrations/002_queued_not_started.sql`.
 
 ## 1. Purpose
 
@@ -77,20 +78,25 @@ repository must match one of `ALLOWED_IMAGE_PREFIXES` (comma-separated, default 
 ## 6. Job state machine
 
 ```
-queued --claim--> leased --container start--> running --exit 0------> succeeded
-                    |                            |
-                    |                            +--exit != 0-----> failed(nonzero_exit)
-                    |                            +--OOMKilled-----> failed(oom_killed)
-                    |                            +--deadline------> failed(timed_out)
-                    |                            +--Docker error--> failed(sandbox_error)
+queued --claim--> leased --MarkRunning--> running --exit 0------> succeeded
+                    |     (image inspect,     |
+                    |      container create,  +--exit != 0-----> failed(nonzero_exit)
+                    |      container start)   +--OOMKilled-----> failed(oom_killed)
+                    |                          +--deadline------> failed(timed_out)
+                    |                          +--Docker error--> failed(sandbox_error)
                     |
                     +--lease expiry, attempts < max_attempts--> queued
                     +--lease expiry, attempts >= max_attempts-> failed(lease_exhausted)
 ```
 
+`MarkRunning` moves the attempt from `leased` to `running`; image inspect, container
+create, and container start happen within the running/execution step. A job that fails
+during image inspect or container create (no container ever started) still carries
+`started_at` and ends as `failed(sandbox_error)`.
+
 `succeeded` and `failed` are terminal. `queued` and `leased`/`running` are not.
 
-Invariants enforced in SQL (`001_init.sql`):
+Invariants enforced in SQL (`001_init.sql` and `002_queued_not_started.sql`):
 
 - `attempts <= max_attempts`.
 - `lease_expires_at IS NOT NULL` iff status is `leased` or `running`.
@@ -100,12 +106,16 @@ Invariants enforced in SQL (`001_init.sql`):
 - A succeeded job has an `exit_code`.
 - A failed job's `failure_reason` is one of `lease_exhausted`, `oom_killed`, `timed_out`,
   `nonzero_exit`, `sandbox_error`.
-- `started_at` is set when the container starts; `queued` and `leased` have
-  `started_at = NULL`.
+- `started_at` is the `MarkRunning` timestamp: set when the worker marks the attempt
+  `running`, before image inspect, container create, and container start; it is not the
+  container-start time. `queued` and `leased` have `started_at = NULL` (`queued` enforced
+  by `002_queued_not_started.sql`, `leased` by `001_init.sql`).
 
 ## 7. Lease protocol
 
 Defaults (environment-configurable): lease TTL 60s, heartbeat 15s, reclaim scan 20s.
+Validation: all intervals must be positive; `HEARTBEAT_INTERVAL < LEASE_TTL`, and
+`WORKER_POLL_INTERVAL > 0` (zero is rejected, never treated as "disabled").
 
 Claim (one atomic statement, using a CTE with `FOR UPDATE SKIP LOCKED`):
 
@@ -116,7 +126,11 @@ Claim (one atomic statement, using a CTE with `FOR UPDATE SKIP LOCKED`):
 
 Running and heartbeat:
 
-- Worker sets `status='running'`, `started_at=now()` only while it owns the job.
+- Worker sets `status='running'`, `started_at=now()` via `MarkRunning` before sandbox
+  create (the worker begins executing the attempt); this timestamp is when the attempt is
+  marked running, preceding image inspect, container create, and container start, so a
+  failure before container start still carries `started_at` and ends as
+  `failed(sandbox_error)`. Set only while it owns the job.
 - Heartbeat extends `lease_expires_at` only when `id`, `worker_id`, `attempts`, and
   `status IN ('leased','running')` still match and the lease has not already expired.
 - A failed heartbeat cancels the container; the worker discards the result.
@@ -137,9 +151,17 @@ Stale containers:
 
 - Every container is labeled `app=sandbox-runner`, `sandbox.job_id=<id>`, and
   `sandbox.attempt=<n>`.
-- Before running a reclaimed job, the worker removes containers for the same `job_id` with a
-  different attempt. This prevents an orphaned container from a SIGKILLed worker from
-  running forever.
+- A `queued` job owns no container: it has no worker and no lease, and any container
+  labeled with its `job_id` is an orphan. Terminal jobs likewise own no container.
+- The startup and periodic sweep removes every container whose job is missing, terminal,
+  or `queued`, and every container whose `sandbox.attempt` differs from the job's current
+  `attempts` (a stale attempt). A container is kept only when the job exists, its status
+  is `leased` or `running`, and the attempt matches. This closes the crash window after a
+  job completes or is reclaimed to `queued` (including a requeued job, whose container is
+  removed by this sweep as well as by the next claimant's claim-path sweep).
+- Before running a reclaimed job, the claiming worker's claim-path sweep removes
+  containers for the same `job_id` with a different attempt. This prevents an orphaned
+  container from a SIGKILLed worker from running forever.
 
 At-least-once: a job may execute twice if a worker loses its lease while the container keeps
 running. Idempotency applies to submission, not execution.
@@ -152,17 +174,25 @@ All error responses use:
 {"error":{"code":"validation_failed","message":"human readable","details":[{"field":"image","issue":"not digest-pinned"}]}}
 ```
 
+This envelope is required for every error response, including router-level errors:
+unmatched routes return `404` with code `not_found`, disallowed methods return `405`
+with code `method_not_allowed`, and recovered handler panics return `500` with code
+`internal`. A recovered panic is logged with the request context; the response body
+never includes stack traces or panic values. `details` is always present as an array
+(empty `[]` when there is nothing to list).
+
 | Code | HTTP | Meaning |
 |---|---|---|
 | `unauthorized` | 401 | Missing, malformed, or revoked key |
 | `rate_limited` | 429 | Tenant write bucket exhausted; `Retry-After` set |
-| `not_found` | 404 | Job absent or owned by another tenant |
+| `not_found` | 404 | Job absent, owned by another tenant, malformed path ID, or unmatched route |
+| `method_not_allowed` | 405 | Route exists but does not allow the request method |
 | `request_too_large` | 413 | Body exceeds 128 KiB |
 | `unsupported_media_type` | 415 | `Content-Type` is not `application/json` |
 | `validation_failed` | 422 | Invalid body, header, or limit |
 | `idempotency_conflict` | 409 | Same key, different payload hash |
 | `logs_not_ready` | 409 | No log object exists or log storage is not configured |
-| `internal` | 500 | Unexpected server/storage failure |
+| `internal` | 500 | Unexpected server/storage failure or recovered panic |
 
 ### POST /v1/jobs
 

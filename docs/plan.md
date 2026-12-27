@@ -2,9 +2,10 @@
 
 **Status**: approved — 2026-12-03 (revision 3). Implementation proceeds one task at a
 time; stop at the end of every milestone for review.
-**Inputs**: `AGENTS.md`, `docs/spec.md`, `db/migrations/001_init.sql` (already applied
-and lifecycle-verified against PostgreSQL 17; the proof is committed in
-`db/validation/001_lifecycle.sql`).
+**Inputs**: `AGENTS.md`, `docs/spec.md`, `db/migrations/` (`001_init.sql` was already
+applied and lifecycle-verified against PostgreSQL 17; the proof is committed in
+`db/validation/001_lifecycle.sql`; `002_queued_not_started.sql` was added after the M1
+gate).
 **Rules**: one task at a time, in order. Every task ends with its exact Verify command
 pasted into `docs/verification.md`. Stop at the end of every milestone for review.
 
@@ -25,8 +26,8 @@ it. Nothing below is implemented yet; M1-T1 starts implementation.
 ### 0.1 Per-task loop
 
 1. Read the task's **Files** and **Scope**. Touch nothing else.
-2. If the task changes `001_init.sql`, an HTTP shape, or a store signature, run the
-   **contract-change protocol** (§0.3) first and paste its output into
+2. If the task changes any `db/migrations/*.sql`, an HTTP shape, or a store signature,
+   run the **contract-change protocol** (§0.3) first and paste its output into
    `docs/verification.md` under the task heading.
 3. Write the smallest implementation that satisfies Scope, plus table-driven tests.
 4. Run the task's **Verify** command verbatim.
@@ -47,7 +48,7 @@ it. Nothing below is implemented yet; M1-T1 starts implementation.
 
 ### 0.3 Contract-change protocol (blast-radius substitute)
 
-Run before touching `db/migrations/001_init.sql`, any request/response JSON shape, or any
+Run before touching any `db/migrations/*.sql`, any request/response JSON shape, or any
 exported `internal/store` signature.
 
 ```bash
@@ -65,7 +66,8 @@ Rules:
 
 - Before the M1 gate, schema edits are allowed but require `docker compose down -v` and a
   re-migrate so no one keeps a stale schema.
-- After the M1 gate, never edit `001_init.sql`; add `db/migrations/002_<name>.sql`.
+- After the M1 gate, never edit `001_init.sql`; add `db/migrations/002_<name>.sql` (the
+  first is `002_queued_not_started.sql`).
 - An HTTP shape change updates `docs/spec.md` and `bench/k6` in the same task.
 - Any store signature change updates every caller and its tests in the same task, then
   runs the relevant test file at `-count=10` to catch ordering bugs.
@@ -208,9 +210,10 @@ docker compose exec -T postgres psql -U sandbox -d sandbox -Atc \
 go build ./... && go vet ./... && test -z "$(gofmt -l .)"
 ```
 
-Pass: second run logs zero applied versions; the query prints exactly `001_init`;
-`make db-check` exits 0 and leaves no tenants, keys, or jobs behind; build, vet, and
-gofmt are clean.
+Pass: second run logs zero applied versions; the query prints exactly `001_init` and
+`002_queued_not_started` (002 was added after the M1 gate, so the current embedded set
+prints both); `make db-check` exits 0 and leaves no tenants, keys, or jobs behind; build,
+vet, and gofmt are clean.
 
 **Done when** the migration is idempotent, `tmpdeps/` is gone, and `go build ./...`
 succeeds after `go mod tidy`.
@@ -338,11 +341,17 @@ Required cases:
   `ReadHeaderTimeout: 5s`, `ReadTimeout: 15s`, `WriteTimeout: 30s`, `IdleTimeout: 60s`;
   graceful shutdown on `SIGINT`/`SIGTERM`. (T5 adds metrics; M2-T3 adds the presigner —
   both are additive fields, not placeholders now.)
-- Create `internal/api/router.go` — chi router: `Use(RequestID, Recoverer,
-  slogRequestLog)`; routes `POST /v1/jobs`, `GET /v1/jobs/{id}`,
-  `GET /v1/jobs/{id}/logs`, `GET /healthz`.
+- Create `internal/api/router.go` — chi router: `Use(RequestID, recoverer,
+  slogRequestLog)` (a panic-recovery middleware that writes the `500 internal`
+  envelope and logs the request with its request ID — either the recoverer runs inside
+  the request logger, or a custom recover middleware logs the request itself; never
+  chi's default plain-text `Recoverer`); routes `POST /v1/jobs`, `GET /v1/jobs/{id}`,
+  `GET /v1/jobs/{id}/logs`, `GET /healthz`; custom `NotFound` and `MethodNotAllowed`
+  handlers that call `writeError` (`404 not_found` and `405 method_not_allowed`) so
+  every router-level error uses the spec envelope.
 - Create `internal/api/errors.go` — `writeError(w, status, code, message, details)` with
-  the spec envelope.
+  the spec envelope; code constants including `not_found`, `method_not_allowed`,
+  `internal`, and the remaining spec §8 codes.
 - Create `internal/api/params.go` — `jobIDParam(r) (string, bool)`: extracts the path ID,
   validates it as a canonical UUID, and writes `404 not_found` (returning false) when it
   is malformed. `jobs.go` and `logs.go` both use it; a malformed ID never reaches the
@@ -393,7 +402,10 @@ key header, malformed JSON, unknown field, `argv` 65 elements or > 64 KiB, `env`
 or > 64 KiB, `stdin` > 64 KiB — v1 has no 400); 401 missing/unknown/revoked key; 413
 oversized body; 415 wrong content type; 404 unknown job, cross-tenant job, and
 `not-a-uuid` on both `GET /v1/jobs/{id}` and `/logs` (assert the body code is
-`not_found`, never a 500); 409 logs for a job with no log; 200 healthz. Every job
+`not_found`, never a 500); 404 envelope for an unknown route; 405 `method_not_allowed`
+envelope for a wrong method on an existing route; 500 `internal` envelope for a panicking
+handler plus a request log entry for that request; 409 logs for a job with no log; 200
+healthz. Every job
 response is unmarshaled into `map[string]json.RawMessage` and its key set is asserted
 equal to the exact 20 keys in `docs/spec.md` §8 — no `tenant_id`, `log_object_key`,
 `payload_hash`, `idempotency_key`, `env` values, or `stdin`, and no missing key.
@@ -615,8 +627,10 @@ on a `bytes.Reader` that returns one byte at a time.
   each job run the **claim-path `Sweep`** with
   `keep = func(ref) { return ref.JobID != job.ID || ref.Attempt == job.Attempts }` —
   every other job's container survives; only stale attempts of the claimed job die
-  before create — then `MarkRunning`, start heartbeat ticker (15s), `Runner.Run` (which
-  removes its own container), upload logs **while the heartbeat is still alive** bounded
+  before create — then `MarkRunning` (sets `status='running'` and `started_at` before
+  `Runner.Run`'s image inspect/container create/container start, so failures before
+  container start still record `started_at`), start heartbeat ticker (15s), `Runner.Run`
+  (which removes its own container), upload logs **while the heartbeat is still alive** bounded
   by `LOG_UPLOAD_TIMEOUT` (10s), `CompleteJob` with the guarded attempt, **then** stop
   the heartbeat — and nothing after it. On heartbeat error: cancel the run context,
   discard the result, skip `CompleteJob`, and clean up with a fresh context.
@@ -624,13 +638,14 @@ on a `bytes.Reader` that returns one byte at a time.
   `sandbox_leases_reclaimed_total{outcome}`, then `Sweep` **only when
   `outcome == "exhausted"`** with
   `keep = func(ref) { return ref.JobID != reclaimedJobID }` — remove every container for
-  the exhausted job, touch no other job. A requeued job is left alone; the next
-  claimant's claim-path sweep reaps it, which is the only safe owner of the container's
-  attempt number.
+  the exhausted job, touch no other job. A requeued job is left alone here; a queued job
+  owns no container, so its container is removed by the startup/periodic sweep (job is
+  `queued`) and, if the job is claimed again, by the next claimant's claim-path sweep.
 - Create `internal/worker/sweep.go` — startup sweep plus a periodic
   `SWEEP_INTERVAL` (60s) ticker that closes the crash-between-complete-and-remove
-  window: for each container, `GetJobByID` and keep it only if the job exists, is
-  non-terminal, and `ref.Attempt == job.Attempts`; remove otherwise.
+  window: for each container, `GetJobByID` and keep it only if the job exists,
+  `job.Status` is `leased` or `running`, and `ref.Attempt == job.Attempts`; remove
+  otherwise (missing job, terminal job, queued job, or stale attempt).
 - Create `internal/worker/metrics.go` — `sandbox_jobs_claimed_total`,
   `sandbox_job_duration_seconds`, `sandbox_job_failures_total{failure_reason}`; separate
   registry exposed on `WORKER_METRICS_ADDR` (default `:9091`).
@@ -646,6 +661,15 @@ on a `bytes.Reader` that returns one byte at a time.
   `WORKER_POLL_INTERVAL` (1s), `WORKER_CONCURRENCY` (1), `WORKER_METRICS_ADDR`,
   `ALLOWED_IMAGE_PREFIXES`.
 - Update `.env.example`.
+- Validation in `internal/config/config.go` (and `config_test.go`) — `LoadWorker` must
+  reject `WORKER_POLL_INTERVAL <= 0` (zero/negative must NOT be accepted; a zero poll
+  interval stops claiming), require `LEASE_TTL > 0` and
+  `0 < HEARTBEAT_INTERVAL < LEASE_TTL`, and require positive values for the other
+  configured intervals (`RECLAIM_INTERVAL`, `SWEEP_INTERVAL`, `LOG_UPLOAD_TIMEOUT`).
+  Tests cover zero poll interval, heartbeat >= lease TTL, and heartbeat <= 0. Test
+  configs use short positive intervals (e.g. `LEASE_TTL=2s`, `HEARTBEAT_INTERVAL=500ms`,
+  `RECLAIM_INTERVAL=500ms`, `SWEEP_INTERVAL=500ms`, `WORKER_POLL_INTERVAL=100ms`)
+  instead of zero to disable tickers — zero is rejected, not a disable switch.
 
 **Scope**
 
@@ -654,7 +678,16 @@ exactly-once claims. `Concurrency` defaults to 1; the code takes `limit = free s
 does not implement a scheduler. The heartbeat outlives the log upload so a slow object
 store cannot let the lease expire mid-upload; it is stopped only after `CompleteJob`.
 Container reaping is split by outcome so the claiming worker — the only party that knows
-the current attempt — owns the claim-path reap.
+the current attempt — owns the claim-path reap. A `queued` job owns no container (no
+worker, no lease), so the startup/periodic sweep removes containers for queued jobs too,
+not just terminal or missing ones.
+
+Every worker store call (`ClaimJobs`, `ReclaimExpired`, `MarkRunning`, `Heartbeat`,
+`CompleteJob`) runs with a bounded context/deadline (e.g., a per-call timeout derived
+from the loop context) so a stalled Postgres cannot hang heartbeat or `stopHeartbeat`,
+completion, or shutdown indefinitely. A heartbeat timeout takes the lease-loss/cancel
+path: cancel the run context, skip `CompleteJob`, and clean up with a fresh bounded
+context. Verification must use bounded contexts and fakes/stalled-DB tests, no sleeps.
 
 **Verify**
 
@@ -671,10 +704,15 @@ a no-op and the reclaim path to requeue; a heartbeat error cancels the run and c
 **nothing** (the job stays `running` for the reclaim path); the claim-path `Sweep` keeps
 every other job's container and removes only stale attempts of the claimed job; reclaim
 calls `Sweep` only for `outcome == "exhausted"` and removes only that job's containers;
-the startup/periodic sweep removes a container whose
-job is terminal and keeps one whose job is live; SIGTERM during a run waits for it and
-completes it; no goroutine is left running (assert with a `runtime.NumGoroutine` baseline
-check after the loop exits).
+the startup/periodic sweep removes containers for missing, terminal, queued, and
+stale-attempt jobs and keeps one only when the job exists, is `leased` or `running`, and
+`ref.Attempt == job.Attempts` (the "live" case); in particular a container for a queued
+job is removed; SIGTERM during a run waits for it and completes it; a stalled store call
+bounded by its deadline takes the timeout path rather than hanging the loop; config
+validation rejects `WORKER_POLL_INTERVAL=0` and `-1s`, `HEARTBEAT_INTERVAL=0`, `-1s`, and
+`LEASE_TTL` or greater, and non-positive
+`LEASE_TTL`/`RECLAIM_INTERVAL`/`SWEEP_INTERVAL`/`LOG_UPLOAD_TIMEOUT`; no goroutine is left
+running (assert with a `runtime.NumGoroutine` baseline check after the loop exits).
 
 **Done when** every case passes at `-race` and shutdown leaves no goroutine running.
 
@@ -859,8 +897,15 @@ Data and observability:
 Revision-2 additions:
 - A malformed path UUID returns `404 not_found` on every route and never a 500.
 - The 4 MiB log budget includes the truncation marker (head + marker + tail).
-- Reaping is split by outcome: claim-path sweep, reclaim-exhausted sweep, and a
-  startup/periodic sweep for the crash-between-complete-and-remove window.
+- Every error response, including router-level 404/405 and recovered handler panics,
+  uses the stable JSON error envelope.
+- Every store/DB call (claim, reclaim, mark-running, heartbeat, complete) runs with a
+  bounded context/deadline; a stalled DB cannot block worker shutdown or drain.
+- Reaping is split by outcome: claim-path sweep (stale attempts of the claimed job),
+  reclaim-exhausted sweep (containers of the exhausted job), and a startup/periodic
+  sweep for the crash-between-complete-and-remove window that removes containers for
+  missing, terminal, queued, and stale-attempt jobs (keeping only when the job exists,
+  is `leased` or `running`, and `ref.Attempt == job.Attempts`).
 - The heartbeat outlives the log upload and is stopped after `CompleteJob`.
 - Images are pre-pulled and inspected; `Run` never pulls.
 - Every test image uses a multi-arch manifest-list digest.
@@ -887,8 +932,10 @@ Goal: the same binaries run on real OCI Always Free infrastructure, private, beh
 10 Mbps load balancer, and survive a cross-VM worker kill.
 
 **Gate**: `terraform validate` and an explicitly approved `apply`; a cross-VM SIGKILL
-failover between the two ARM workers; a k6 run of 1,000 submissions recording throughput,
-p50/p99 API latency, and queue-to-start latency.
+failover between the two ARM workers in which the killed worker stays masked until the
+surviving worker completes attempt 2; a k6 run of 1,000 submissions recording
+throughput, p50/p99 API latency, and `queue_to_marked_running` latency (queue to
+`MarkRunning`).
 
 ### M3-T0 — Settled decisions
 
@@ -908,8 +955,8 @@ these answers.
    Postgres and is updated in place over SSH, never replaced. Postgres is a single node;
    no HA in v1.
 5. **Worker concurrency — `WORKER_CONCURRENCY` default `1`.** It is bumped only in M3-T6,
-   and only if queue-to-start latency bottlenecks the 8 rps k6 target, with before/after
-   numbers recorded in `docs/verification.md`.
+   and only if `queue_to_marked_running` latency bottlenecks the 8 rps k6 target, with
+   before/after numbers recorded in `docs/verification.md`.
 
 For every M3 task below, `make tf-validate` must also pass `terraform fmt -check`.
 
@@ -1011,13 +1058,16 @@ public IP on any compute resource.
   `file(...)`, which would ship the placeholders verbatim.
 - Create `infra/oci/cloud-init/postgres-worker1.yaml` — installs PostgreSQL 17 from the
   PGDG repo, creates role/db, sets `listen_addresses` and `pg_hba` to the VCN CIDR only,
-  installs the worker systemd unit and artifact download step. **Does not run
-  migrations** — `deploy.sh` runs `./migrate` before (re)starting the worker. Shell
-  expansions inside the template are written `$${...}` so `templatefile` leaves them.
-- Create `infra/oci/cloud-init/worker2.yaml` — PostgreSQL client only; worker unit; same
+  installs the worker systemd unit and artifact download step. Worker env sets
+  `WORKER_METRICS_ADDR=127.0.0.1:9091` so the metrics listener binds loopback only.
+  **Does not run migrations** — `deploy.sh` runs `./migrate` before (re)starting the
+  worker. Shell expansions inside the template are written `$${...}` so `templatefile`
+  leaves them.
+- Create `infra/oci/cloud-init/worker2.yaml` — PostgreSQL client only; worker unit;
+  worker env sets `WORKER_METRICS_ADDR=127.0.0.1:9091` (loopback only); same
   `$${...}` rule.
 - Create `infra/oci/cloud-init/api.yaml` — API unit; `DATABASE_URL` and
-  `METRICS_ADDR=127.0.0.1:9090`; same `$${...}` rule.
+  `METRICS_ADDR=127.0.0.1:9090` (loopback only); same `$${...}` rule.
 - Update `infra/oci/outputs.tf` — private IPs, instance OCIDs.
 - Update `infra/oci/variables.tf` — `db_password` (sensitive), `api_key_hash`.
 
@@ -1050,28 +1100,53 @@ make tf-validate
   `./migrate` on ARM-1 over Bastion SSH before restarting any worker. Uses
   `set -euo pipefail`.
 - Create `scripts/failover.sh` — the victim is ARM-2's worker, and ARM-1's worker stays
-  stopped until after the kill so it cannot claim the job instead of ARM-2:
+  stopped until after the kill so it cannot claim the job instead of ARM-2. ARM-2 is
+  masked around the SIGKILL so `Restart=always` cannot bring it back or let it claim
+  attempt 2; only ARM-1 can complete attempt 2:
   1. `systemctl stop sandbox-worker` on ARM-1 over Bastion SSH.
   2. Submit the long job through the LB.
-  3. Poll the job row until ARM-2 reaches `running` at `attempts=1` (proves ARM-2
-     claimed it).
-  4. `systemctl kill -s SIGKILL sandbox-worker` on ARM-2. `Restart=always` brings the
-     unit back, and its startup sweep **keeps** the attempt-1 container because the job
-     is non-terminal and `ref.Attempt == job.Attempts`.
+  3. Poll the job row (psql on ARM-1) until ARM-2 reaches `running` at `attempts=1`
+     (proves ARM-2 claimed it). Record `worker_id` and assert it identifies ARM-2:
+     its `hostname:` prefix matches `hostname` on ARM-2 (the default `worker_id` is
+     `hostname:pid`; if the unit env sets an explicit `WORKER_ID`, assert it matches
+     ARM-2's configured value and not ARM-1's).
+  4. `systemctl mask sandbox-worker` on ARM-2 while the unit is still active — mask
+     only, never `--now`, because a graceful stop would let the worker drain and
+     complete attempt 1 — then confirm `systemctl is-enabled sandbox-worker` reports
+     `masked`. Now `systemctl kill -s SIGKILL sandbox-worker` on ARM-2. The masked unit
+     cannot be restarted by `Restart=always`; assert it stays masked and not active and
+     that its attempt-1 container is still on ARM-2's Docker daemon (`sandbox.job_id` =
+     the job, `sandbox.attempt=1`). The orphan is not reaped: the worker is dead, so
+     neither its startup sweep nor its periodic sweep runs, and the job is `running`
+     at `attempts=1` with `ref.Attempt == job.Attempts`.
   5. Start ARM-1's worker.
-  6. Poll until the job reaches `attempts=2` **and** `succeeded` first. While the job
-     is non-terminal at `attempts=1`, no sweep on ARM-2 may remove its container; a
-     terminal job (or a later attempt on that daemon) is what makes it reapable.
-  7. Only after that, poll each Docker daemon (ARM-1 and ARM-2) for zero
-     `app=sandbox-runner` containers, with a ceiling of
+  6. Poll the job row (psql on ARM-1) until `attempts=2`, `status='succeeded'`, and
+     `exit_code=0`. Assert `worker_id` identifies ARM-1's worker: its `hostname:`
+     prefix matches `hostname` on ARM-1 (or, with an explicit `WORKER_ID`, matches
+     ARM-1's configured value) and it differs from the attempt-1 `worker_id`; capture
+     both values. On every poll iteration also assert ARM-2's unit is not `active`
+     and still `masked`, so only ARM-1 could claim and complete attempt 2; capture
+     that evidence.
+  7. Before unmasking, re-check ARM-2's daemon still holds the attempt-1 container for
+     this job, proving the cross-VM SIGKILL left it orphaned and ARM-1 did not remove
+     it.
+  8. `systemctl unmask sandbox-worker` and `systemctl start sandbox-worker` on ARM-2.
+     Its startup sweep reaps the terminal job's orphan. Poll each Docker daemon (ARM-1
+     and ARM-2) for zero `app=sandbox-runner` containers, with a ceiling of
      `LEASE_TTL + RECLAIM_INTERVAL + SWEEP_INTERVAL + 30s` using the same env overrides
-     the units are deployed with, so the test's short values apply. ARM-2 removes its
-     own orphan via the periodic sweep (terminal job) or the claim-path sweep if it
-     claimed attempt 2; ARM-1 removes its own attempt-2 container inside `Runner.Run`
-     if ARM-1 claimed it instead.
+     the units are deployed with, so the test's short values apply. ARM-1's `Runner.Run`
+     removes its own attempt-2 container; ARM-2's startup sweep (or its periodic sweep
+     within the ceiling, if the startup sweep raced) removes the attempt-1 orphan now
+     that the job is terminal.
+
+  An `EXIT` trap unmasks and starts ARM-2's worker if the script aborts early, so a
+  failed run does not leave ARM-2 masked.
 - Create `systemd/sandbox-api.service`, `systemd/sandbox-worker.service` —
   `Restart=always`, `EnvironmentFile=/etc/sandbox/env`, `NoNewPrivileges=yes`,
-  `ProtectSystem=strict`, dedicated user, no shell.
+  `ProtectSystem=strict`, dedicated user, no shell. `/etc/sandbox/env` is created by
+  cloud-init/deploy with `install -m 0600 -o root -g root` (or equivalent): mode `0600`,
+  owned `root:root` — systemd (PID 1) reads it as root, and the secrets it holds
+  (`DATABASE_URL`, S3 credentials) must not be world-readable.
 - Update `infra/oci/storage.tf` — artifacts bucket + object PARs.
 - Update `.gitignore` — `dist/`, `*.par`.
 
@@ -1079,11 +1154,16 @@ make tf-validate
 
 Build and deploy only. ARM-1 updates in place (data); API and ARM-2 may be replaced.
 No secrets in `dist/`, in `deploy.sh`, or in stdout. PAR URLs are capability secrets,
-so they are written to a mode-600 file, never echoed. Cross-VM reaping is impossible
-(each VM has its own Docker daemon), and the victim's startup sweep cannot reap the
-orphan while the job is still non-terminal; ARM-2's own periodic sweep reaps it once
-the job is terminal (or its claim-path sweep, if ARM-2 claims attempt 2), and the
-30s-ceiling poll waits out that sweep interval.
+so they are written to a mode-600 file, never echoed. `/etc/sandbox/env` is mode `0600`
+and owned `root:root` on every VM; both API and worker metrics listeners stay on
+loopback (`METRICS_ADDR=127.0.0.1:9090`, `WORKER_METRICS_ADDR=127.0.0.1:9091`).
+Cross-VM reaping is impossible
+(each VM has its own Docker daemon). While ARM-2 is masked its worker does not run, so
+neither its startup sweep nor its periodic sweep can reap the attempt-1 orphan during
+the job; the SIGKILL leaves that container orphaned on ARM-2's daemon. After ARM-1 has
+completed attempt 2 and ARM-2 is unmasked and started, ARM-2's startup sweep removes
+the terminal job's orphan (or its periodic sweep within the poll ceiling if the startup
+sweep raced); ARM-1's `Runner.Run` removes its own attempt-2 container.
 
 **Verify**
 
@@ -1092,13 +1172,17 @@ docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.10.0 scripts/deplo
 make release
 file dist/api-linux-amd64 dist/worker-linux-arm64
 make tf-validate
+# On each VM (API, ARM-1, ARM-2) over Bastion SSH:
+stat -c '%a %U %G' /etc/sandbox/env   # -> 600 root root
 ```
 
 Pass: shellcheck exits 0; `file` reports statically linked `x86-64` and `ARM aarch64`
-executables; validate is green.
+executables; validate is green; `stat -c '%a %U %G' /etc/sandbox/env` prints
+`600 root root` on every VM.
 
 **Done when** shellcheck and the release build pass, the deploy script prints no secret
-or PAR URL, and `dist/pars.env` is gitignored at mode 600.
+or PAR URL, `dist/pars.env` is gitignored at mode 600, and `/etc/sandbox/env` is
+`600 root root` on every VM.
 
 ---
 
@@ -1118,8 +1202,9 @@ or PAR URL, and `dist/pars.env` is gitignored at mode 600.
 
 **Scope**
 
-Ingress and object lifecycle only. `/metrics` stays on `127.0.0.1:9090` and is never in
-the backend set.
+Ingress and object lifecycle only. Both metrics listeners stay on loopback and are never
+in the backend set: API `METRICS_ADDR=127.0.0.1:9090`, worker
+`WORKER_METRICS_ADDR=127.0.0.1:9091` on both ARM-1 and ARM-2.
 
 **Verify**
 
@@ -1137,11 +1222,14 @@ make tf-validate
 
 - Create `bench/k6/jobs.js` — 1,000 iterations at ~8 rps (below the 10 rps limit), unique
   `Idempotency-Key` per request, poll `GET /v1/jobs/{id}` to a terminal status, custom
-  trends for POST p50/p99, GET p50/p99, and queue-to-start
-  (`started_at - created_at`).
-- Create `scripts/seed.sh` — first asserts `schema_migrations` contains `001_init`
-  (fails loudly, since cloud-init does not migrate), then inserts the tenant and the
-  operator-supplied `API_KEY`'s hash on ARM-1. The operator supplies the key; the script
+  trends for POST p50/p99, GET p50/p99, and `queue_to_marked_running`
+  (`started_at - created_at`). `started_at` is the `MarkRunning` timestamp, not container
+  start: this trend measures queue-to-marked-running (queue to `MarkRunning`) and includes
+  claim + `MarkRunning` overhead, not container create/start latency.
+- Create `scripts/seed.sh` — first asserts `schema_migrations` contains every embedded
+  migration — at minimum `001_init` and `002_queued_not_started` — and fails loudly
+  listing any missing versions (cloud-init does not migrate), then inserts the tenant and
+  the operator-supplied `API_KEY`'s hash on ARM-1. The operator supplies the key; the script
   never generates or prints one.
 - Update `docs/verification.md`.
 - Update `Makefile` — `bench` target using the pinned k6 image.
@@ -1171,12 +1259,17 @@ Pass:
 
 - `terraform plan -detailed-exitcode` reports 0 drift after apply.
 - Rendered user data contains no `var.`/`path.`/`local.` placeholder on either ARM node.
-- Failover: job reaches `attempts=2` and `succeeded` with `exit_code=0` before either
-  daemon is polled for orphans; no orphan container on either daemon; LB health stays
-  green throughout.
-- k6: exactly 1,000 submissions, 0 errors; POST p50/p99, GET p50/p99, and queue-to-start
-  recorded in `docs/verification.md`; sustained throughput >= 8 rps. If queue-to-start
-  bottlenecks the target, bump `WORKER_CONCURRENCY` and record before/after numbers.
+- Failover: ARM-2 is masked and not active from the SIGKILL until ARM-1 has completed
+  attempt 2; the job reaches `attempts=2`, `succeeded`, `exit_code=0` with a
+  `worker_id` identifying ARM-1 (hostname prefix and different from the attempt-1
+  `worker_id`); ARM-2's attempt-1 container is still orphaned on its daemon at that
+  point; after unmask/start no orphan container remains on either daemon; LB health
+  stays green throughout.
+- k6: exactly 1,000 submissions, 0 errors; POST p50/p99, GET p50/p99, and
+  `queue_to_marked_running` (queue to `MarkRunning`, including claim + `MarkRunning`
+  overhead, not container create/start) recorded in `docs/verification.md`; sustained
+  throughput >= 8 rps. If `queue_to_marked_running` bottlenecks the target, bump
+  `WORKER_CONCURRENCY` and record before/after numbers.
 
 **Done when** all numbers are recorded and the failover proof passes on real
 infrastructure.
@@ -1202,6 +1295,61 @@ is reported for review. **Stop here.**
 
 ## Milestone 4 — Architecture Doc + Optional Wiro Eval Client
 
+Tasks run in order: M4-T0 measures raw claim throughput, M4-T1 writes the architecture
+doc citing those measured numbers, and M4-T2 is the optional Wiro eval client.
+
+### M4-T0 — Claim throughput measurement
+
+**Files**
+
+- Create `internal/store/bench_test.go` — `package store_test`; `BenchmarkClaimJobs`
+  with sub-benchmarks for a single worker and concurrent workers (e.g., 8), backed by
+  real Postgres through `testutil` (the scratch database from `main_test.go`). Uses
+  `testing.B` and `b.StopTimer`/`b.StartTimer` so seeding is not measured.
+- Extend `internal/testutil/db.go` — change `NewDB`, `SeedTenant`, and `SeedJobs` (and
+  the helpers they call) to accept `testing.TB` instead of `*testing.T` so benchmarks
+  can use them. No behavior change.
+
+**Scope**
+
+Measure raw `Store.ClaimJobs` throughput (not HTTP, not execution) against the real
+PostgreSQL 17 queue:
+
+- Queue: 10,000 queued jobs per iteration, seeded with `testutil.SeedJobs`; batch size
+  100 (`ClaimJobs(ctx, workerID, 100, ttl)`); TTL long enough that no lease expires
+  during the timed drain (e.g., 60s).
+- Concurrency: one worker (`b.Run("workers=1")`) and 8 concurrent workers
+  (`b.Run("workers=8")`), each claiming with its own worker ID. One benchmark op is one
+  full drain of the 10,000-job queue (100 batches for one worker; 8 workers claim
+  concurrently until the queue is empty). Setup seeds a fresh queue while the timer is
+  stopped; assert the number of jobs claimed equals the number seeded so a partial drain
+  fails the benchmark.
+- Report jobs/sec (`10000 / op duration`), approximate per-batch claim latency
+  (op duration / batches claimed), and per-worker latency for the 8-worker case via
+  `b.ReportMetric` so the output is directly citable.
+- No Redis/Kafka/ORM, no schema or store-signature changes, no sleeps, and no tuning
+  that changes `ClaimJobs` behavior. Record host/Postgres context (CPU/arch, Postgres
+  image/version, local Docker) alongside the numbers.
+
+**Verify**
+
+```bash
+docker compose up -d postgres
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+go test -run '^$' -bench '^BenchmarkClaimJobs$' -benchtime=5s -count=3 ./internal/store/
+test -z "$(gofmt -l .)" && go vet ./...
+# results must be recorded in docs/verification.md, not left as placeholders
+grep -q 'M4-T0' docs/verification.md
+grep -q 'BenchmarkClaimJobs' docs/verification.md
+grep -q 'jobs/sec' docs/verification.md
+```
+
+**Done when** reproducible claim throughput for one worker and 8 concurrent workers is
+measured on the 10,000-job queue with batch 100 and recorded in `docs/verification.md`
+with jobs/sec, approximate claim latency, and host/Postgres context.
+
+---
+
 ### M4-T1 — `docs/architecture.md`
 
 **Files**
@@ -1215,15 +1363,21 @@ Required sections, each grounded in this repo rather than generic prose:
 1. **Queue choice** — why Postgres `FOR UPDATE SKIP LOCKED`: one datastore, transactional
    enqueue + claim, no dual-write, operations cost zero on Always Free. What Redis/Kafka
    would have bought (higher claim throughput, consumer groups, replay) and why it is not
-   worth it at this scale. Include the measured claim throughput.
+   worth it at this scale. Cite the measured claim throughput from M4-T0 by name with its
+   exact numbers and conditions: single-worker and 8-worker jobs/sec, the 10,000-job
+   queue, batch size 100, approximate claim latency, and the hardware/PostgreSQL context
+   recorded in `docs/verification.md`. Do not state a throughput figure without those
+   conditions.
 2. **At-least-once + idempotency** — execution is at-least-once; duplicate suppression is
    the client's `Idempotency-Key`; `payload_hash` turns a reused key with a changed body
    into a 409 rather than a silent wrong replay. State plainly that a job can run twice
    and what that implies for user code.
 3. **Isolation** — the exact container flags and what each one blocks, plus the residual
    risk (shared kernel; no gVisor in v1).
-4. **Measured numbers** — k6 throughput, POST p50/p99, GET p50/p99, queue-to-start from
-   M3-T6, with the host shapes and network (10 Mbps LB) that produced them.
+4. **Measured numbers** — k6 throughput, POST p50/p99, GET p50/p99,
+   `queue_to_marked_running` (queue to `MarkRunning`, including claim + `MarkRunning`
+   overhead, not container create/start) from M3-T6, with the host shapes and network
+   (10 Mbps LB) that produced them.
 5. **10x bottlenecks** — ranked: single Postgres writer, claim-query contention and
    connection count, Docker create/start latency, log upload bandwidth, the 10 Mbps LB,
    no HA/failover, one worker per ARM node. For each: the first metric that would show
@@ -1231,11 +1385,13 @@ Required sections, each grounded in this repo rather than generic prose:
 6. **Reaping and heartbeats** — the three `Sweep` modes (claim path keeps every other
    job's container and only the current attempt of the claimed job; reclaim removes only
    when `outcome == "exhausted"`; startup/periodic removes containers whose job is
-   terminal or gone), why `Run` removes its container before returning, why the
-   heartbeat stays alive through the log upload and stops after `CompleteJob`, and why
-   cross-VM reaping is local-only (each daemon reaps its own containers once the job is
-   terminal or has advanced past that attempt; a peer VM cannot remove them). Restate
-   at-least-once: a crash can run a job twice.
+   terminal, queued, gone, or a stale attempt — keeping only when the job exists, is
+   `leased` or `running`, and `ref.Attempt == job.Attempts`), why `Run` removes its
+   container before returning, why the heartbeat stays alive through the log upload and
+   stops after `CompleteJob`, and why cross-VM reaping is local-only (each daemon reaps
+   its own containers once the job is terminal, queued, or has advanced past that
+   attempt; a peer VM cannot remove them). Restate at-least-once: a crash can run a job
+   twice.
 
 **Verify**
 
@@ -1245,6 +1401,7 @@ grep -q 'SKIP LOCKED' docs/architecture.md
 grep -q 'p99' docs/architecture.md
 grep -q 'at-least-once' docs/architecture.md
 grep -q 'Sweep' docs/architecture.md
+grep -q 'M4-T0' docs/architecture.md
 # the numbers must be the measured ones, not placeholders
 ! grep -qi 'TODO\|TBD\|lorem' docs/architecture.md
 ```
@@ -1340,8 +1497,15 @@ All of M3-T0 is settled (see that task), and the last cosmetic question is resol
 - [ ] Every gate is recorded in `docs/verification.md` before moving on.
 - [ ] M3 apply is gated on explicit approval.
 - [ ] Malformed input never produces a 500 (path UUID → 404, body → 422).
+- [ ] Every error response, including router-level 404/405 and recovered handler panics,
+      uses the stable JSON error envelope.
+- [ ] Every store/DB call (claim, reclaim, mark-running, heartbeat, complete) runs with a
+      bounded context/deadline; a stalled DB cannot block worker shutdown or drain.
 - [ ] The 4 MiB log cap includes the truncation marker.
-- [ ] Reaping is split by outcome, and a startup/periodic sweep closes the crash window.
+- [ ] Reaping is split by outcome, and a startup/periodic sweep closes the crash window:
+      it removes containers for missing, terminal, queued, and stale-attempt jobs and
+      keeps only when the job exists, is `leased` or `running`, and
+      `ref.Attempt == job.Attempts`.
 - [ ] Every `Sweep` keep predicate retains other jobs' containers (`ref.JobID != ...`).
 - [ ] The heartbeat outlives the log upload and stops after `CompleteJob`.
 - [ ] Responses are built from `JobResponse`, never `store.Job`; the key set is exactly
@@ -1354,6 +1518,13 @@ All of M3-T0 is settled (see that task), and the last cosmetic question is resol
 - [ ] Images are pre-pulled and inspected; `Run` never pulls.
 - [ ] Every test and deployed image uses a multi-arch manifest-list digest.
 - [ ] `deploy.sh` prints no secret and no PAR URL.
+- [ ] Worker config rejects `WORKER_POLL_INTERVAL <= 0`, `LEASE_TTL <= 0`,
+      `HEARTBEAT_INTERVAL <= 0`, `HEARTBEAT_INTERVAL >= LEASE_TTL`, and non-positive
+      `RECLAIM_INTERVAL`/`SWEEP_INTERVAL`/`LOG_UPLOAD_TIMEOUT`; tests use short positive
+      intervals, never zero, to disable tickers.
+- [ ] `/etc/sandbox/env` is mode `600` owned `root:root` on every VM; both metrics
+      listeners bind loopback (`METRICS_ADDR=127.0.0.1:9090`,
+      `WORKER_METRICS_ADDR=127.0.0.1:9091`).
 
 ### 5.5 Revision-2 change log
 
