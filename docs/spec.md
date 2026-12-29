@@ -291,7 +291,7 @@ completing the job.
   a truncation marker between them, where `len(head) + len(marker) + len(tail) <= 4 MiB`
   and `tail = 4 MiB - len(head) - len(marker)`. The marker counts inside the budget.
 - `log_bytes` is the stored byte count; `log_truncated` records whether anything was dropped.
-- Object key: `logs/{tenant_id}/{job_id}.log`.
+- Object key: `logs/{tenant_id}/{job_id}/attempt-{n}.log`, where `n` is the job's `attempts` value for the attempt that uploaded it (attempt-fenced so a stale attempt cannot overwrite the live attempt's log).
 - Store: MinIO locally (M2), OCI Object Storage in production (M3). S3-compatible API.
 - Presigned GET expiry: 5 minutes. Lifecycle: 30 days (M3).
 - A job that never ran (e.g. `lease_exhausted`) has no log and returns `logs_not_ready`.

@@ -59,10 +59,34 @@ func clientFromEnv(t *testing.T) *objstore.Client {
 }
 
 func TestLogKey(t *testing.T) {
-	got := objstore.LogKey("00000000-0000-4000-8000-000000000001", "11111111-1111-4111-8111-111111111111")
-	want := "logs/00000000-0000-4000-8000-000000000001/11111111-1111-4111-8111-111111111111.log"
-	if got != want {
-		t.Fatalf("LogKey() = %q, want %q", got, want)
+	tests := []struct {
+		name    string
+		attempt int
+		want    string
+	}{
+		{
+			name:    "attempt 1",
+			attempt: 1,
+			want:    "logs/00000000-0000-4000-8000-000000000001/11111111-1111-4111-8111-111111111111/attempt-1.log",
+		},
+		{
+			name:    "attempt 2",
+			attempt: 2,
+			want:    "logs/00000000-0000-4000-8000-000000000001/11111111-1111-4111-8111-111111111111/attempt-2.log",
+		},
+	}
+	seen := make(map[string]int, len(tests))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := objstore.LogKey("00000000-0000-4000-8000-000000000001", "11111111-1111-4111-8111-111111111111", tt.attempt)
+			if got != tt.want {
+				t.Fatalf("LogKey() = %q, want %q", got, tt.want)
+			}
+			if prev, ok := seen[got]; ok {
+				t.Fatalf("LogKey() attempt %d collides with attempt %d at %q", tt.attempt, prev, got)
+			}
+			seen[got] = tt.attempt
+		})
 	}
 }
 
@@ -102,6 +126,7 @@ func TestPutLogPresignRoundTrip(t *testing.T) {
 	key := objstore.LogKey(
 		"00000000-0000-4000-8000-000000000001",
 		fmt.Sprintf("roundtrip-%d", time.Now().UnixNano()),
+		1,
 	)
 	payload := []byte("first line\nsecond line\n\x00\xffbinary still byte-for-byte\n")
 
@@ -161,7 +186,7 @@ func TestLogsEndpointRedirectsToMinIO(t *testing.T) {
 	}
 
 	payload := []byte("end-to-end log body\n")
-	key := objstore.LogKey(tenantID, job.ID)
+	key := objstore.LogKey(tenantID, job.ID, job.Attempts)
 	if err := client.PutLog(ctx, key, bytes.NewReader(payload), int64(len(payload))); err != nil {
 		t.Fatalf("PutLog() error = %v", err)
 	}
