@@ -81,7 +81,7 @@ variable "s3_secret_key" {
 }
 
 variable "artifact_par_expires" {
-  description = "RFC3339 expiry for the release-artifact object PARs. Fixed so plans show zero drift."
+  description = "RFC3339 expiry for the release-artifact object PARs. Fixed so plans show zero drift; must stay in the future before deploy."
   type        = string
-  default     = "2029-12-31T23:59:59Z"
+  default     = "2027-12-31T23:59:59Z"
 }

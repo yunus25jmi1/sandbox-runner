@@ -43,12 +43,17 @@ write_files:
     content: |
       #!/bin/sh
       set -eu
-      url="$1"; dest="$2"; want="$3"
+      dest="$1"; want="$2"
+      url="$(cat)"
       tmp="$(mktemp)"
-      trap 'rm -f "$tmp"' EXIT
-      curl -fsSL "$url" -o "$tmp"
+      cfg="$(mktemp)"
+      trap 'rm -f "$tmp" "$cfg"' EXIT
+      chmod 0600 "$cfg"
+      url="$(printf '%s' "$url" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+      printf 'url = "%s"\n' "$url" > "$cfg"
+      curl -fsSL --config "$cfg" -o "$tmp"
       echo "$want  $tmp" | sha256sum -c -
-      install -m 0755 "$tmp" "$dest"
+      install -m 0755 -o root -g root "$tmp" "$dest"
 
   - path: /usr/local/bin/sandbox-setup-runsc
     owner: root:root
@@ -68,22 +73,34 @@ write_files:
       systemctl restart docker
       docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
 
+  - path: /etc/sandbox/db_password
+    owner: root:root
+    permissions: "0600"
+    content: |
+      ${db_password}
+
   - path: /usr/local/bin/sandbox-setup-postgres
     owner: root:root
-    permissions: "0755"
+    permissions: "0700"
     content: |
       #!/bin/sh
       set -eu
       conf=/etc/postgresql/17/main/postgresql.conf
       hba=/etc/postgresql/17/main/pg_hba.conf
+      pwfile=/etc/sandbox/db_password
       sed -i "s/^#\?listen_addresses.*/listen_addresses = '10.0.2.11'/" "$conf"
       grep -q "^host[[:space:]]*sandbox[[:space:]]*sandbox[[:space:]]*10.0.2.0/24" "$hba" || \
         printf 'host sandbox sandbox 10.0.2.0/24 scram-sha-256\n' >> "$hba"
       systemctl enable --now postgresql
-      runuser -u postgres -- psql -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_roles WHERE rolname='sandbox'" | grep -q 1 || \
-        runuser -u postgres -- psql -v ON_ERROR_STOP=1 -c "CREATE ROLE sandbox LOGIN PASSWORD '${db_password}'"
+      if ! runuser -u postgres -- psql -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_roles WHERE rolname='sandbox'" | grep -q 1; then
+        pw="$(cat "$pwfile")"
+        runuser -u postgres -- psql -v ON_ERROR_STOP=1 -v "pw=$pw" <<'SQL'
+      CREATE ROLE sandbox LOGIN PASSWORD :'pw';
+      SQL
+      fi
       runuser -u postgres -- psql -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_database WHERE datname='sandbox'" | grep -q 1 || \
         runuser -u postgres -- createdb -O sandbox sandbox
+      rm -f "$pwfile"
       systemctl restart postgresql
 
   - path: /etc/systemd/system/sandbox-worker.service
@@ -118,7 +135,7 @@ runcmd:
   - apt-get update
   - DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql-17 postgresql-client-17 docker.io
   - useradd --system --create-home --home-dir /opt/sandbox --shell /usr/sbin/nologin sandbox
-  - install -d -m 0755 -o sandbox -g sandbox /opt/sandbox/bin
+  - install -d -m 0755 -o root -g root /opt/sandbox/bin
   - usermod -aG docker sandbox
   - systemctl enable --now docker
   - /usr/local/bin/sandbox-setup-runsc

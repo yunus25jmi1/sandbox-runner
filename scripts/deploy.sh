@@ -113,14 +113,15 @@ echo "PAR URLs written to $DIST/pars.env"
 
 deploy_file() {
   local host="$1" dest="$2" url="$3" hash="$4"
-  local qdest qurl qhash
+  local qdest qhash
   printf -v qdest '%q' "$dest"
-  printf -v qurl '%q' "$url"
   printf -v qhash '%q' "$hash"
   remote "$host" bash -s <<EOF
 set -eu
-sudo install -d -m 0755 -o sandbox -g sandbox /opt/sandbox/bin
-sudo /usr/local/bin/sandbox-fetch $qurl $qdest $qhash
+sudo install -d -m 0755 -o root -g root /opt/sandbox/bin
+sudo /usr/local/bin/sandbox-fetch $qdest $qhash <<'PAR'
+$url
+PAR
 EOF
 }
 
