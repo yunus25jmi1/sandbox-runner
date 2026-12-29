@@ -1,0 +1,17 @@
+{
+  "image": "alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1",
+  "argv": [
+    "sh",
+    "-c",
+    "printf 'eval prompt: %s\\n' \"$EVAL_PROMPT\""
+  ],
+  "env": {
+    "EVAL_PROMPT": "Summarize the failing test output and propose a fix.",
+    "WIRO_MODEL": "openai/gpt-5-4"
+  },
+  "timeout_seconds": 60,
+  "cpu_millis": 250,
+  "memory_mb": 128,
+  "pids_limit": 32,
+  "max_attempts": 2
+}
