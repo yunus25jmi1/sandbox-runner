@@ -904,6 +904,7 @@ func TestWorkerReclaimSweepsExhaustedOnly(t *testing.T) {
 	if outcome := reclaimOutcome(t, results, exhaustedID); outcome != "requeued" {
 		t.Fatalf("first ReclaimExpired() outcome = %q, want requeued", outcome)
 	}
+	testutil.ClearBackoff(t, exhaustedID)
 
 	two := claimOneOf(t, st, "setup-worker", map[string]bool{exhaustedID: true})
 	if two.Attempts != 2 {

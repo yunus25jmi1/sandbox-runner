@@ -426,6 +426,18 @@ func TestReclaimExpired(t *testing.T) {
 		t.Fatalf("GetJob() log metadata = (%v, %v, %v), want cleared",
 			requeued.LogObjectKey, requeued.LogBytes, requeued.LogTruncated)
 	}
+	if delay := testutil.JobNextRunDelay(t, job.ID); delay <= 0 {
+		t.Fatalf("GetJob() next_run_at delay = %v, want a future backoff window", delay)
+	}
+
+	backedOff, err := st.ClaimJobs(ctx, "reclaim-worker-2", 10, leaseTTL)
+	if err != nil {
+		t.Fatalf("ClaimJobs() during backoff error = %v", err)
+	}
+	if len(backedOff) != 0 {
+		t.Fatalf("ClaimJobs() during backoff returned %d jobs, want 0", len(backedOff))
+	}
+	testutil.ClearBackoff(t, job.ID)
 
 	claimed, err := st.ClaimJobs(ctx, "reclaim-worker-2", 10, leaseTTL)
 	if err != nil {
@@ -481,6 +493,77 @@ func TestReclaimExpired(t *testing.T) {
 	}
 	if len(again) != 0 {
 		t.Fatalf("ReclaimExpired() returned %d results with no expired leases, want 0", len(again))
+	}
+}
+
+// TestReclaimBackoff asserts the requeue delay grows exponentially with the
+// attempt count, stays within the ±10% jitter window, and that the SQL backoff
+// term caps at 60s (unreachable through the normal lifecycle because
+// jobs_attempts_bounds limits attempts to 5, so the cap is probed directly).
+func TestReclaimBackoff(t *testing.T) {
+	st := testutil.NewDB(t)
+	ctx := context.Background()
+	tenantID := testutil.SeedTenant(t)
+
+	params := newParams(tenantID, "backoff-key")
+	params.MaxAttempts = 5
+	submitted, created, err := st.SubmitJob(ctx, params)
+	if err != nil {
+		t.Fatalf("SubmitJob() error = %v", err)
+	}
+	if !created {
+		t.Fatal("SubmitJob() created = false, want true")
+	}
+
+	// A fresh submission is immediately claimable (default next_run_at = now()).
+	for attempt, base := range []time.Duration{
+		2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
+	} {
+		workerID := fmt.Sprintf("backoff-worker-%d", attempt+1)
+		claimed, err := st.ClaimJobs(ctx, workerID, 1, leaseTTL)
+		if err != nil {
+			t.Fatalf("ClaimJobs() attempt %d error = %v", attempt+1, err)
+		}
+		if len(claimed) != 1 || claimed[0].ID != submitted.ID || claimed[0].Attempts != attempt+1 {
+			t.Fatalf("ClaimJobs() attempt %d = %+v, want job %s at attempt %d",
+				attempt+1, claimed, submitted.ID, attempt+1)
+		}
+		if err := st.MarkRunning(ctx, submitted.ID, workerID, attempt+1); err != nil {
+			t.Fatalf("MarkRunning() attempt %d error = %v", attempt+1, err)
+		}
+		testutil.ForceExpire(t, submitted.ID)
+
+		results, err := st.ReclaimExpired(ctx)
+		if err != nil {
+			t.Fatalf("ReclaimExpired() attempt %d error = %v", attempt+1, err)
+		}
+		if len(results) != 1 || results[0].JobID != submitted.ID || results[0].Outcome != "requeued" {
+			t.Fatalf("ReclaimExpired() attempt %d = %+v, want {%s requeued}", attempt+1, results, submitted.ID)
+		}
+
+		delay := testutil.JobNextRunDelay(t, submitted.ID)
+		lower := base * 88 / 100
+		upper := base * 112 / 100
+		if delay < lower || delay > upper {
+			t.Fatalf("attempt %d backoff = %v, want within [%v, %v] (±10%% jitter around %v)",
+				attempt+1, delay, lower, upper, base)
+		}
+
+		pending, err := st.ClaimJobs(ctx, "backoff-probe", 10, leaseTTL)
+		if err != nil {
+			t.Fatalf("ClaimJobs() during backoff attempt %d error = %v", attempt+1, err)
+		}
+		if len(pending) != 0 {
+			t.Fatalf("ClaimJobs() during backoff attempt %d returned %d jobs, want 0", attempt+1, len(pending))
+		}
+		testutil.ClearBackoff(t, submitted.ID)
+	}
+
+	if got := testutil.QueryInt64(t, `select least(60, power(2, 5))::bigint`); got != 32 {
+		t.Fatalf("backoff at attempt 5 = %d, want 32", got)
+	}
+	if got := testutil.QueryInt64(t, `select least(60, power(2, 10))::bigint`); got != 60 {
+		t.Fatalf("capped backoff at attempt 10 = %d, want 60", got)
 	}
 }
 

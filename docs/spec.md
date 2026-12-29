@@ -3,7 +3,7 @@
 Status: draft for review — 2026-12-02
 Source of truth for: API shape, job state machine, lease semantics, isolation flags.
 Related: `AGENTS.md`, `docs/plan.md`, `db/migrations/001_init.sql`,
-`db/migrations/002_queued_not_started.sql`.
+`db/migrations/002_queued_not_started.sql`, `db/migrations/003_next_run_at.sql`.
 
 ## 1. Purpose
 
@@ -96,7 +96,8 @@ during image inspect or container create (no container ever started) still carri
 
 `succeeded` and `failed` are terminal. `queued` and `leased`/`running` are not.
 
-Invariants enforced in SQL (`001_init.sql` and `002_queued_not_started.sql`):
+Invariants enforced in SQL (`001_init.sql`, `002_queued_not_started.sql`, and
+`003_next_run_at.sql`):
 
 - `attempts <= max_attempts`.
 - `lease_expires_at IS NOT NULL` iff status is `leased` or `running`.
@@ -119,7 +120,8 @@ Validation: all intervals must be positive; `HEARTBEAT_INTERVAL < LEASE_TTL`, an
 
 Claim (one atomic statement, using a CTE with `FOR UPDATE SKIP LOCKED`):
 
-- Pick oldest `queued` rows where `attempts < max_attempts`.
+- Pick due oldest `queued` rows where `attempts < max_attempts` and
+  `next_run_at <= now()`, ordered by `next_run_at, created_at, id`.
 - Set `status='leased'`, `attempts=attempts+1`, `worker_id`, and
   `lease_expires_at = now() + lease_ttl`.
 - Return the claimed rows. No row may be returned to two workers.
@@ -144,7 +146,10 @@ Completion:
 Reclaim (every 20s, safe to run from every worker):
 
 - Rows with `status IN ('leased','running') AND lease_expires_at < now()`:
-  - `attempts < max_attempts` → `queued`, clear worker/lease/failure/started fields.
+  - `attempts < max_attempts` → `queued`, clear worker/lease/failure/started fields, and
+    set `next_run_at = now() + jittered backoff`, where backoff is
+    `min(60, 2^attempts)` seconds with ±10% multiplicative jitter. A requeued job is
+    not claimable until `next_run_at`, so a poison job backs off instead of hot-looping.
   - `attempts >= max_attempts` → `failed`, `failure_reason='lease_exhausted'`, `finished_at=now()`.
 
 Stale containers:

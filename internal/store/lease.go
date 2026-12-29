@@ -38,6 +38,8 @@ const claimedColumns = jobColumns + `, stdin`
 
 // ClaimJobs leases up to limit queued jobs to workerID for ttl. SKIP LOCKED
 // makes concurrent claims disjoint: each queued row is handed to one worker.
+// Rows whose next_run_at is in the future (a requeued job in backoff) are
+// skipped until they are due.
 func (s *Store) ClaimJobs(ctx context.Context, workerID string, limit int, ttl time.Duration) ([]ClaimedJob, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -46,7 +48,8 @@ func (s *Store) ClaimJobs(ctx context.Context, workerID string, limit int, ttl t
 		with picked as (
 			select id as picked_id from jobs
 			where status = 'queued' and attempts < max_attempts
-			order by created_at, id
+			  and next_run_at <= now()
+			order by next_run_at, created_at, id
 			for update skip locked
 			limit $1
 		)
@@ -187,8 +190,10 @@ func (s *Store) CompleteJob(ctx context.Context, c Completion) error {
 }
 
 // ReclaimExpired handles every expired active lease in one statement. A job
-// with attempts left returns to queued and clears its lease owner; a job at its
-// attempt budget becomes failed/lease_exhausted and keeps its final owner.
+// with attempts left returns to queued, clears its lease owner, and is held
+// until next_run_at via a jittered exponential backoff (2^attempts seconds,
+// capped at 60s, ±10%) so a poison job cannot hot-loop; a job at its attempt
+// budget becomes failed/lease_exhausted and keeps its final owner.
 func (s *Store) ReclaimExpired(ctx context.Context) ([]ReclaimResult, error) {
 	rows, err := s.pool.Query(ctx, `
 		update jobs
@@ -200,7 +205,11 @@ func (s *Store) ReclaimExpired(ctx context.Context) ([]ReclaimResult, error) {
 		    started_at = case when attempts >= max_attempts then started_at end,
 		    log_object_key = case when attempts >= max_attempts then log_object_key end,
 		    log_bytes = case when attempts >= max_attempts then log_bytes end,
-		    log_truncated = case when attempts >= max_attempts then log_truncated else false end
+		    log_truncated = case when attempts >= max_attempts then log_truncated else false end,
+		    next_run_at = case when attempts >= max_attempts then next_run_at
+		        else now() + make_interval(secs =>
+		            least(60, power(2, attempts)) * (0.9 + random() * 0.2))
+		    end
 		where status in ('leased','running') and lease_expires_at < now()
 		returning id::text,
 		          case when attempts >= max_attempts then 'exhausted' else 'requeued' end`)

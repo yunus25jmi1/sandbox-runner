@@ -173,6 +173,47 @@ func SetLogFields(t *testing.T, jobID, key string, bytes int64, truncated bool) 
 	}
 }
 
+// JobNextRunDelay returns next_run_at - now() measured inside the database so
+// backoff-window assertions do not depend on clock skew between Go and
+// Postgres.
+func JobNextRunDelay(t *testing.T, jobID string) time.Duration {
+	t.Helper()
+	var seconds float64
+	err := admin(t).QueryRow(context.Background(), `
+		select extract(epoch from (next_run_at - now()))
+		from jobs where id = $1::uuid`, jobID).Scan(&seconds)
+	if err != nil {
+		t.Fatalf("read next_run_at for job %s: %v", jobID, err)
+	}
+	return time.Duration(seconds * float64(time.Second))
+}
+
+// ClearBackoff moves a job's next_run_at into the past so a test can claim a
+// requeued job without waiting out its backoff.
+func ClearBackoff(t *testing.T, jobID string) {
+	t.Helper()
+	tag, err := admin(t).Exec(context.Background(), `
+		update jobs set next_run_at = now() - interval '1 second'
+		where id = $1::uuid`, jobID)
+	if err != nil {
+		t.Fatalf("clear backoff for job %s: %v", jobID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("clear backoff for job %s: %d rows affected, want 1", jobID, tag.RowsAffected())
+	}
+}
+
+// QueryInt64 evaluates one scalar SQL expression on the test database so tests
+// can probe schema expressions directly.
+func QueryInt64(t *testing.T, sql string) int64 {
+	t.Helper()
+	var value int64
+	if err := admin(t).QueryRow(context.Background(), sql).Scan(&value); err != nil {
+		t.Fatalf("query %q: %v", sql, err)
+	}
+	return value
+}
+
 // ForceExpire moves a leased job's lease into the past for reclaim tests.
 func ForceExpire(t *testing.T, jobID string) {
 	t.Helper()
