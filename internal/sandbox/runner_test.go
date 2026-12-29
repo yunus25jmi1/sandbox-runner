@@ -1,8 +1,12 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"reflect"
 	"testing"
 	"time"
@@ -215,5 +219,38 @@ func TestDrainWaitReleasesBlockedResultSend(t *testing.T) {
 	case <-delivered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("drainWait did not receive the blocked ContainerWait result")
+	}
+}
+
+// TestDrainCutoffToleratesTruncatedStream guards finding 8: cutting the attach
+// stream off at drainTimeout can land mid-frame, which must not turn a clean
+// exit into sandbox_error.
+func TestDrainCutoffToleratesTruncatedStream(t *testing.T) {
+	stream := append(frame(streamStdout, []byte("complete")), frame(streamStdout, []byte("cut off"))[:frameHeaderLen+2]...)
+	var stdout, stderr bytes.Buffer
+	demuxErr := demux(bytes.NewReader(stream), &stdout, &stderr)
+	if demuxErr == nil {
+		t.Fatal("demux accepted a truncated frame")
+	}
+
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "truncated demux error", err: demuxErr, want: true},
+		{name: "eof", err: io.EOF, want: true},
+		{name: "unexpected eof", err: io.ErrUnexpectedEOF, want: true},
+		{name: "net closed", err: net.ErrClosed, want: true},
+		{name: "wrapped closed", err: fmt.Errorf("read: %w", net.ErrClosed), want: true},
+		{name: "other error", err: errors.New("read frame header: connection reset"), want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := drainCutoff(tt.err); got != tt.want {
+				t.Fatalf("drainCutoff(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 }
