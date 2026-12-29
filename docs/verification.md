@@ -1546,3 +1546,60 @@ Recorded deviations:
   Colima; the `make bench` target still uses `--network host` per the plan for
   the OCI/Linux case. The small smoke run is not the M3-T6 1,000-submission
   acceptance run.
+
+## M3 security audit fixes — F1, F2, F3
+
+Date: 2026-12-30. Scope: `infra/oci/cloud-init/{api,postgres-worker1,worker2}.yaml`,
+`scripts/deploy.sh`, `scripts/failover.sh`, `infra/oci/variables.tf`.
+
+Changes recorded:
+
+- F1: the DB password is written to `/etc/sandbox/db_password` (root:root, `0600`)
+  instead of being embedded in the setup script; `sandbox-setup-postgres` is
+  `0700`, reads the password from that file, passes it with `psql -v "pw=$pw"`
+  into a single-quoted `<<'SQL'` heredoc using `:'pw'`, then removes the file.
+- F2: `/opt/sandbox/bin` is created `root:root 0755` in all three cloud-init
+  templates and in `deploy.sh`; `sandbox-fetch` installs binaries root-owned.
+- F3: `deploy.sh` sends the artifact PAR to `sandbox-fetch` on stdin (and the
+  helper gives it to `curl --config` from a `0600` file), so the URL is not in
+  remote argv; `failover.sh` sends the API key to `curl --config -` on stdin;
+  `artifact_par_expires` default tightened from `2029-12-31T23:59:59Z` to
+  `2027-12-31T23:59:59Z`.
+
+Verify commands:
+
+```bash
+docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.10.0 \
+  scripts/deploy.sh scripts/failover.sh scripts/seed.sh
+make tf-validate
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+go build ./... && go vet ./... && go test -race -count=1 ./...
+```
+
+Observed (all exit 0):
+
+- shellcheck v0.10.0 on the three repository scripts: clean. Shellcheck on the
+  six embedded `/bin/sh` scripts extracted from the rendered templates: clean.
+- Rendering check: rendered all three templates with Terraform 1.9.8
+  `templatefile` using `db_password` = ``p'a$s"s\`w`` (single quote, dollar,
+  double quote, backslash, backtick); `docker run ... hashicorp/terraform:1.9.8`
+  apply/output produced the rendered files. No `${` or `%{` placeholders
+  remain; Ruby `YAML.load_stream` parses all three; all 6 embedded scripts pass
+  `sh -n`; `sandbox-setup-postgres` renders `permissions: "0700"` and contains
+  no password literal.
+- Password fidelity: against the local PostgreSQL 17 instance, the same
+  `psql -v "pw=$pw"` + stdin `SELECT :'pw'` pattern returned the password
+  byte-for-byte, including every adversarial character above.
+- Curl config check: a local HTTP probe confirmed `--config -` with the escaped
+  `Authorization: Bearer ...` header delivered the exact key containing `"`,
+  `\`, `$`, and a backtick, with the key absent from process argv.
+- `make tf-validate`: `Success! The configuration is valid.` for root and
+  bootstrap, plus `terraform fmt -check -recursive` clean.
+- `go build ./...` and `go vet ./...`: clean. `go test -race -count=1 ./...`:
+  `ok` for `internal/api 3.608s`, `internal/config 1.031s`, `internal/ids
+  1.025s`, `internal/sandbox 1.472s`, `internal/store 2.821s`, `internal/worker
+  5.216s`; packages without tests reported `[no test files]`.
+
+Not exercised: no live OCI VMs are deployed in this change, so the cloud-init
+runs, remote `deploy.sh` transfer, and failover flow were verified by render,
+static analysis, and local `psql`/`curl` probes only.

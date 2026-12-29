@@ -126,11 +126,16 @@ remote "$ARM1_HOST" "sudo systemctl stop sandbox-worker"
 echo "==> submit long job through the LB"
 body="$(printf '{"image":"%s","argv":["sh","-c","sleep %s"],"timeout_seconds":120,"max_attempts":2}' "$IMAGE" "$JOB_SLEEP")"
 idem="failover-$(date +%s)-$$"
+key="${API_KEY//\\/\\\\}"
+key="${key//\"/\\\"}"
 resp="$(curl -fsS -X POST "$API_URL/v1/jobs" \
-  -H "Authorization: Bearer $API_KEY" \
+  --config - \
   -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $idem" \
-  -d "$body")"
+  -d "$body" <<EOF
+header = "Authorization: Bearer $key"
+EOF
+)"
 JOB_ID="$(printf '%s' "$resp" | sed -n 's/.*"id":"\([0-9a-f-]\{36\}\)".*/\1/p')"
 if [[ ! "$JOB_ID" =~ ^[0-9a-f-]{36}$ ]]; then
   echo "could not read job id from response" >&2

@@ -33,12 +33,17 @@ write_files:
     content: |
       #!/bin/sh
       set -eu
-      url="$1"; dest="$2"; want="$3"
+      dest="$1"; want="$2"
+      url="$(cat)"
       tmp="$(mktemp)"
-      trap 'rm -f "$tmp"' EXIT
-      curl -fsSL "$url" -o "$tmp"
+      cfg="$(mktemp)"
+      trap 'rm -f "$tmp" "$cfg"' EXIT
+      chmod 0600 "$cfg"
+      url="$(printf '%s' "$url" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+      printf 'url = "%s"\n' "$url" > "$cfg"
+      curl -fsSL --config "$cfg" -o "$tmp"
       echo "$want  $tmp" | sha256sum -c -
-      install -m 0755 "$tmp" "$dest"
+      install -m 0755 -o root -g root "$tmp" "$dest"
 
   - path: /etc/systemd/system/sandbox-api.service
     owner: root:root
@@ -66,6 +71,6 @@ write_files:
 
 runcmd:
   - useradd --system --create-home --home-dir /opt/sandbox --shell /usr/sbin/nologin sandbox
-  - install -d -m 0755 -o sandbox -g sandbox /opt/sandbox/bin
+  - install -d -m 0755 -o root -g root /opt/sandbox/bin
   - systemctl daemon-reload
   - systemctl enable sandbox-api
