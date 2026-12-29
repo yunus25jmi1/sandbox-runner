@@ -1401,3 +1401,101 @@ Recorded deviations:
   `TEST_DATABASE_URL`. No numbers were fabricated.
 - `-benchtime=5s` yields a small `b.N` (3–4 for one worker, 9–12 for eight) because
   one op drains 10,000 rows; the three `-count=3` samples are all reported above.
+
+## M3-T6 — k6 bench script, seed script, local verification
+
+Date: 2026-12-30. Files added/changed: `bench/k6/jobs.js` (new),
+`scripts/seed.sh` (new), `Makefile` (`bench` target passes `BASE_URL`, `API_KEY`,
+`IMAGE`, `RATE`, `ITERATIONS`, and `POLL_TIMEOUT_MS` into the pinned
+`grafana/k6:0.54.0` container), and this entry. The cloud M3-T6 run (Terraform
+apply, seeding the real ARM-1, cross-VM failover, and the 1,000-iteration k6
+benchmark) was **not** run: it needs OCI credentials and explicit approval for
+apply, and this task forbids touching cloud resources. The numbers below are
+local smoke evidence that the artifacts work, not the M3-T6 production
+measurements.
+
+### Bench script
+
+`bench/k6/jobs.js` runs a `constant-arrival-rate` scenario: 1,000 iterations
+at 8 rps by default (125s), unique `Idempotency-Key` per POST, submit body
+`{"image":<digest-pinned>,"argv":["sh","-c","true"],"timeout_seconds":30,"max_attempts":1}`,
+and polls `GET /v1/jobs/{id}` until `succeeded` or `failed`. `BASE_URL` and
+`API_KEY` come from the k6 environment (the script throws if either is unset and
+never prints the key). The default image is the multi-arch manifest-list digest
+of `alpine:3.20` from `docker buildx imagetools inspect alpine:3.20`:
+`sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc`.
+Custom trends: `post_jobs_duration`, `get_job_duration`, and
+`queue_to_marked_running` (`started_at - created_at` in ms; `started_at` is the
+`MarkRunning` timestamp). `summaryTrendStats` includes `p(50)` and `p(99)`;
+thresholds fail the run on any HTTP error, failed check, or iteration count
+other than the configured count.
+
+Local smoke: started `cmd/api` (`LISTEN_ADDR=127.0.0.1:18080`,
+`RATE_LIMIT_RPS=10`, `RATE_LIMIT_BURST=20`, `ALLOWED_IMAGE_PREFIXES=alpine`,
+S3 disabled) and `cmd/worker` (`WORKER_CONCURRENCY=4`,
+`WORKER_POLL_INTERVAL=200ms`, `DOCKER_HOST=unix://$HOME/.colima/default/docker.sock`)
+against the already-running compose Postgres 17 (`001_init` and
+`002_queued_not_started` applied), seeded the dev tenant with
+`db/seed_dev.sql`, and pre-pulled the alpine digest. Then ran:
+
+```bash
+BASE_URL=http://host.docker.internal:18080 API_KEY=dev-key-change-me \
+  ITERATIONS=10 RATE=5 POLL_TIMEOUT_MS=30000 make bench
+```
+
+Observed (exit 0):
+
+- `iterations` = 10 (threshold `count==10` passed), `checks` 246/246 = 100.00%,
+  `http_req_failed` 0/226 = 0.00%; POST `201`, GET `200`, every job reached
+  `succeeded`.
+- `post_jobs_duration`: p(50)=18.77ms, p(99)=159.34ms.
+- `get_job_duration`: p(50)=11.73ms, p(99)=149.88ms.
+- `queue_to_marked_running`: p(50)=1.24s, p(99)=1.99s.
+- This was a 10-iteration smoke on macOS/Colima with 4 worker slots; the full
+  1,000-iteration ~8 rps run on the OCI ARM workers remains for M3-T6 with
+  cloud access, so no production throughput claim is made here.
+
+### Seed script
+
+`scripts/seed.sh` requires an operator-supplied `API_KEY` (16–128 printable
+ASCII; never generated or printed), computes its SHA-256 locally, queries
+`schema_migrations` on ARM-1 over SSH, aborts listing every embedded migration
+version missing from the database (at minimum `001_init` and
+`002_queued_not_started`) before inserting anything, then upserts the tenant
+(default `operator`) and `api_keys` row in one transaction.
+
+Verified locally with a temporary Postgres database and an SSH/sudo shim that
+routed the remote `psql` calls into the compose Postgres (no cloud host used):
+
+- Database containing only `001_init` in `schema_migrations`: exit 1, stderr
+  `seed aborted: schema_migrations is missing: 002_queued_not_started`, and
+  `tenants` remained `0`.
+- Both migrations present: `INSERT 0 1` for tenant and key; the stored
+  `key_hash` matched the local SHA-256 of the supplied test key; the script
+  output did not contain the key.
+- Immediate rerun: `INSERT 0 0` twice, tenant/key counts stayed `1|1`
+  (idempotent).
+- Temporary database was dropped and the local smoke rows removed; the shared
+  compose database is back to `tenants|api_keys|jobs = 0|0|0`.
+
+### Validation
+
+```bash
+docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.10.0 \
+  scripts/seed.sh scripts/deploy.sh scripts/failover.sh
+go build ./...
+```
+
+Observed: shellcheck v0.10.0 exit 0 with no findings; `go build ./...` exit 0
+(`BUILD_OK`). `docker ps -a --filter label=app=sandbox-runner` was empty after
+the smoke run.
+
+Recorded deviations:
+
+- The first seed-script run failed on this device's Bash 3.2 with
+  `SSH_ARGS[@]: unbound variable` when `SSH_CONFIG` was unset. The script builds
+  the `ssh` invocation without an empty array expansion; the retest passed.
+- The local smoke used `host.docker.internal` because the k6 container runs on
+  Colima; the `make bench` target still uses `--network host` per the plan for
+  the OCI/Linux case. The small smoke run is not the M3-T6 1,000-submission
+  acceptance run.
