@@ -72,7 +72,7 @@ func TestRunImageInspectHasDeadline(t *testing.T) {
 		return nil
 	}))
 
-	runner := NewRunner(cli)
+	runner := NewRunner(cli, "runsc")
 	_, err := runner.Run(context.Background(), Spec{
 		Image:   "alpine@sha256:" + strings.Repeat("a", 64),
 		Timeout: time.Second,
@@ -106,7 +106,7 @@ func TestSweepDockerCallsHaveDeadline(t *testing.T) {
 		return nil
 	}))
 
-	runner := NewRunner(cli)
+	runner := NewRunner(cli, "runsc")
 	if err := runner.Sweep(context.Background(), func(ContainerRef) (bool, error) {
 		return false, nil
 	}); err != nil {

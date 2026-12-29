@@ -3,11 +3,15 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,7 +38,7 @@ func testSpec() Spec {
 // builder, plus all three labels Sweep relies on.
 func TestConfigIsolation(t *testing.T) {
 	spec := testSpec()
-	cfg, host := config(spec)
+	cfg, host := config(spec, "runsc")
 
 	if host.Init == nil {
 		t.Fatal("init is nil")
@@ -63,6 +67,7 @@ func TestConfigIsolation(t *testing.T) {
 			"sandbox.job_id":  "job-1",
 			"sandbox.attempt": "3",
 		}},
+		{"runtime", host.Runtime, "runsc"},
 		{"network none", string(host.NetworkMode), "none"},
 		{"readonly rootfs", host.ReadonlyRootfs, true},
 		{"cap drop", host.CapDrop, []string{"ALL"}},
@@ -100,8 +105,8 @@ func TestConfigIsPure(t *testing.T) {
 	spec := testSpec()
 	want := testSpec()
 
-	firstCfg, firstHost := config(spec)
-	secondCfg, secondHost := config(spec)
+	firstCfg, firstHost := config(spec, "runsc")
+	secondCfg, secondHost := config(spec, "runsc")
 
 	if !reflect.DeepEqual(firstCfg, secondCfg) || !reflect.DeepEqual(firstHost, secondHost) {
 		t.Fatal("config returned different results for the same spec")
@@ -197,6 +202,117 @@ func TestCleanupContextSurvivesCancelledParent(t *testing.T) {
 	}
 	if remaining := time.Until(deadline); remaining > cleanupTimeout || remaining <= 0 {
 		t.Fatalf("cleanup deadline = %v, want <= %v", remaining, cleanupTimeout)
+	}
+}
+
+// TestRunnerUsesConstructorRuntime asserts the runtime passed to NewRunner is
+// the one sent as HostConfig.Runtime on container create.
+func TestRunnerUsesConstructorRuntime(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		created container.HostConfig
+	)
+	cli := newTestDockerClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/images/"):
+			_, _ = w.Write([]byte(`{"Id":"sha256:` + strings.Repeat("a", 64) + `"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/containers/create"):
+			var request struct {
+				HostConfig container.HostConfig `json:"HostConfig"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"message":"bad request"}`))
+				return
+			}
+			mu.Lock()
+			created = request.HostConfig
+			mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"create stopped by test"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	runner := NewRunner(cli, "runsc")
+	_, err := runner.Run(context.Background(), Spec{
+		Image:   "alpine@sha256:" + strings.Repeat("a", 64),
+		Timeout: time.Second,
+		JobID:   "job-1",
+		Attempt: 1,
+	})
+	if err == nil {
+		t.Fatal("Run succeeded despite container create failure")
+	}
+
+	mu.Lock()
+	got := created.Runtime
+	mu.Unlock()
+	if got != "runsc" {
+		t.Fatalf("HostConfig.Runtime = %q, want %q", got, "runsc")
+	}
+}
+
+// TestRequireRuntime covers a daemon that has the runtime and one whose
+// RuntimeList omits runsc.
+func TestRequireRuntime(t *testing.T) {
+	tests := []struct {
+		name       string
+		runtime    string
+		body       string
+		wantErr    string
+		wantInList string
+	}{
+		{
+			name:    "registered runtime",
+			runtime: "runsc",
+			body:    `{"Runtimes":{"runsc":{"path":"runsc"},"runc":{"path":"runc"}}}`,
+		},
+		{
+			name:       "runsc omitted",
+			runtime:    "runsc",
+			body:       `{"Runtimes":{"runc":{"path":"runc"}}}`,
+			wantErr:    `docker runtime "runsc" is not registered`,
+			wantInList: "runc",
+		},
+		{
+			name:    "empty runtime name",
+			runtime: "",
+			body:    `{"Runtimes":{"runc":{"path":"runc"}}}`,
+			wantErr: "sandbox runtime name is required",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cli := newTestDockerClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/info") {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(test.body))
+			}))
+
+			err := RequireRuntime(context.Background(), cli, test.runtime)
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("RequireRuntime() error = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("RequireRuntime() error = nil, want %q", test.wantErr)
+			}
+			if !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("RequireRuntime() error = %q, want it to contain %q", err, test.wantErr)
+			}
+			if test.wantInList != "" && !strings.Contains(err.Error(), test.wantInList) {
+				t.Fatalf("RequireRuntime() error = %q, want it to list %q", err, test.wantInList)
+			}
+		})
 	}
 }
 

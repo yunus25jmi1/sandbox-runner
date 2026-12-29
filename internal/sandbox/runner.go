@@ -30,11 +30,14 @@ const (
 // Runner creates, executes, inspects, and removes sandbox containers. It never
 // pulls: the image must already be present on the daemon.
 type Runner struct {
-	cli *client.Client
+	cli     *client.Client
+	runtime string
 }
 
-func NewRunner(cli *client.Client) *Runner {
-	return &Runner{cli: cli}
+// NewRunner binds the Docker client and the runtime every job container must
+// use. There is no default and no fallback: the caller names the runtime.
+func NewRunner(cli *client.Client, runtime string) *Runner {
+	return &Runner{cli: cli, runtime: runtime}
 }
 
 // cleanupContext detaches from the parent's cancellation so cleanup calls still
@@ -80,7 +83,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 		return result, runErr
 	}
 
-	cfg, hostCfg := config(spec)
+	cfg, hostCfg := config(spec, r.runtime)
 
 	runTimeout := spec.Timeout
 	if runTimeout <= 0 {

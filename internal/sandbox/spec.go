@@ -33,11 +33,11 @@ type Spec struct {
 	Attempt   int
 }
 
-// config builds the container configuration and host configuration for spec.
-// It is pure so the isolation contract can be asserted without a Docker daemon.
-// Every control in docs/spec.md §9 is set here, including the three labels
-// Sweep lists by.
-func config(spec Spec) (container.Config, container.HostConfig) {
+// config builds the container configuration and host configuration for spec
+// under the named Docker runtime. It is pure so the isolation contract can be
+// asserted without a Docker daemon. Every control in docs/spec.md §9 is set
+// here, including the three labels Sweep lists by.
+func config(spec Spec, runtime string) (container.Config, container.HostConfig) {
 	initProcess := true
 	pidsLimit := int64(spec.PIDsLimit)
 	memoryBytes := int64(spec.MemoryMB) * (1 << 20)
@@ -61,6 +61,7 @@ func config(spec Spec) (container.Config, container.HostConfig) {
 	}
 
 	hostCfg := container.HostConfig{
+		Runtime:        runtime,
 		NetworkMode:    "none",
 		ReadonlyRootfs: true,
 		CapDrop:        []string{"ALL"},

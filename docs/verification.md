@@ -1170,10 +1170,10 @@ No OCI credentials were used and no cloud resource was created or changed.
 check, deploy, failover, and k6 are M3-T6/T7 work: they need OCI credentials
 and explicit approval for apply.
 
-Plan revision 4 added **M3-T5b (gVisor `runsc` runtime)** after this validation.
-It is not implemented yet: the worker cloud-init templates and `deploy.sh` will
-change and must be re-validated in that task, and the `runsc` evidence is
-M3-T6 work. Nothing below claims gVisor was verified.
+Plan revision 4 added **M3-T5b (gVisor `runsc` runtime)** after the original
+M3 validation. Local runtime-selection and fail-closed startup validation is
+recorded under M3-T5b below; the `runsc` container proof is still M3-T6 work on
+the ARM workers. Nothing below claims gVisor served a job locally.
 
 ### M3-T1 — Terraform scaffold and remote state
 
@@ -1254,6 +1254,53 @@ make tf-validate
 Observed: exit 0, `Success! The configuration is valid.` for root and bootstrap,
 no validation warnings. Backend set `api-backends` has exactly one backend:
 `api` at `10.0.2.10:8080`; session persistence is not configured.
+
+### M3-T5b — gVisor sandbox runtime (runtime selection and fail-closed startup)
+
+Date: 2026-12-30. Local validation only: the macOS Docker daemon has no `runsc`
+(`docker info --format '{{json .Runtimes}}'` lists `io.containerd.runc.v2` and
+`runc`), so the integration worker is built with `-tags integration` and
+constructs the runner with `"runc"` explicitly. The gVisor install and the
+`runsc` job path are M3-T6 work on the ARM workers; nothing here claims a
+container ran under gVisor.
+
+Files: `internal/sandbox/{spec.go,runner.go,runtime.go,runner_test.go,docker_context_test.go}`,
+`cmd/worker/{main.go,runtime.go,runtime_integration.go}`,
+`tests/integration/helpers_test.go`,
+`infra/oci/cloud-init/{postgres-worker1,worker2}.yaml`, `scripts/deploy.sh`.
+
+```bash
+go test -race -count=1 -run 'TestConfigIsolation|TestConfigIsPure|TestRunnerUsesConstructorRuntime|TestRequireRuntime' -v ./internal/sandbox/
+go test -race -count=1 ./internal/sandbox/ ./internal/worker/
+go test -race -count=1 -tags=integration ./...
+go build ./... && go vet ./... && test -z "$(gofmt -l .)"
+make tf-validate
+docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.10.0 scripts/deploy.sh
+```
+
+Observed: all exit 0.
+- Unit detail: `--- PASS: TestConfigIsolation` (including the `runtime` subtest
+  for `runsc`), `--- PASS: TestConfigIsPure`,
+  `--- PASS: TestRunnerUsesConstructorRuntime`,
+  `--- PASS: TestRequireRuntime` with subtests `registered_runtime`,
+  `runsc_omitted`, and `empty_runtime_name`; `ok sandbox-runner/internal/sandbox 1.070s`.
+- Required unit run: `ok sandbox-runner/internal/sandbox 1.760s`,
+  `ok sandbox-runner/internal/worker 5.220s`.
+- Tagged suite: every package `ok`, including
+  `ok sandbox-runner/tests/integration 88.893s`; Postgres and MinIO were up via
+  `docker compose`. The integration worker built with `-tags integration` used
+  `"runc"` explicitly.
+- Lint: `go build ./...`, `go vet ./...`, and `gofmt -l .` clean (exit 0).
+- Terraform validate: `Success! The configuration is valid.` for root and
+  bootstrap (exit 0).
+- Worker cloud-init render with dummy values: `postgres-worker1` and `worker2`
+  render with no `${` or `%{` markers, parse with Ruby `YAML.load_stream`, and
+  all embedded `/bin/sh` scripts pass `sh -n` (6 scripts across the three
+  templates).
+- `shellcheck` on `scripts/deploy.sh` exited 0.
+- Fail-closed startup observed locally: the built worker run against the local
+  Docker daemon without `runsc` exited 1 with
+  `sandbox runtime: docker runtime "runsc" is not registered (available: io.containerd.runc.v2, runc)`.
 
 ## Leftover-worktree imports and flake root-cause
 
