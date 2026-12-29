@@ -48,6 +48,18 @@ func dockerCallContext(parent context.Context) (context.Context, context.CancelF
 	return context.WithTimeout(parent, dockerCallTimeout)
 }
 
+// drainWait consumes a ContainerWait delivery that the select below abandoned.
+// ContainerWait sends on an unbuffered Result channel, so without a receiver
+// its client goroutine would stay parked and never close the HTTP response.
+func drainWait(wait client.ContainerWaitResult) {
+	go func() {
+		select {
+		case <-wait.Result:
+		case <-wait.Error:
+		}
+	}()
+}
+
 // Run executes spec and returns its result. The container is removed before
 // Run returns on every path, including create/start/attach failures.
 func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr error) {
@@ -150,6 +162,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 		}
 	case <-runCtx.Done():
 		stoppedByContext = true
+		drainWait(wait)
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			result.TimedOut = true
 		} else {
@@ -173,6 +186,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 			result.ExitCode = int(settled.StatusCode)
 		case <-exit.Error:
 		case <-stopCtx.Done():
+			drainWait(exit)
 		}
 		cancelStop()
 	}

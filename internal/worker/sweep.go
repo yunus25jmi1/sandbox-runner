@@ -16,7 +16,9 @@ import (
 // the next tick retries.
 func (w *Worker) sweepOnce(ctx context.Context) error {
 	err := w.runner.Sweep(ctx, func(ref sandbox.ContainerRef) (bool, error) {
-		job, err := w.store.GetJobByID(ctx, ref.JobID)
+		jobCtx, cancelJob := w.storeContext(ctx)
+		job, err := w.store.GetJobByID(jobCtx, ref.JobID)
+		cancelJob()
 		if errors.Is(err, store.ErrNotFound) {
 			// The job row is gone: the container is an orphan.
 			return false, nil

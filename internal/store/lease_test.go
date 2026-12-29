@@ -108,6 +108,29 @@ func TestHeartbeat(t *testing.T) {
 	}
 }
 
+// TestMarkRunningRejectsExpiredLease guards the lease clock: a worker that
+// stalled past its TTL must not move a reclaimed attempt to running.
+func TestMarkRunningRejectsExpiredLease(t *testing.T) {
+	st := testutil.NewDB(t)
+	ctx := context.Background()
+	tenantID := testutil.SeedTenant(t)
+
+	job := submitAndClaim(t, st, tenantID, "mark-running-expired-key", "expired-worker")
+	testutil.ForceExpire(t, job.ID)
+
+	if err := st.MarkRunning(ctx, job.ID, "expired-worker", 1); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("MarkRunning() after expiry error = %v, want ErrNotFound", err)
+	}
+
+	after, err := st.GetJob(ctx, tenantID, job.ID)
+	if err != nil {
+		t.Fatalf("GetJob() error = %v", err)
+	}
+	if after.Status != "leased" || after.StartedAt != nil {
+		t.Fatalf("job = (%q, started %v), want (leased, nil)", after.Status, after.StartedAt)
+	}
+}
+
 func TestCompleteJob(t *testing.T) {
 	st := testutil.NewDB(t)
 	ctx := context.Background()

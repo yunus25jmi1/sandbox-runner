@@ -84,7 +84,7 @@ func (s *Store) MarkRunning(ctx context.Context, jobID, workerID string, attempt
 		update jobs
 		set status = 'running', started_at = now()
 		where id = $1::uuid and worker_id = $2 and attempts = $3
-		  and status = 'leased'`, jobID, workerID, attempt)
+		  and status = 'leased' and lease_expires_at > now()`, jobID, workerID, attempt)
 	if err != nil {
 		return fmt.Errorf("mark job running: %w", err)
 	}

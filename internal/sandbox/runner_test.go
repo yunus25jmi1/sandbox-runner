@@ -6,6 +6,9 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 func testSpec() Spec {
@@ -190,5 +193,27 @@ func TestCleanupContextSurvivesCancelledParent(t *testing.T) {
 	}
 	if remaining := time.Until(deadline); remaining > cleanupTimeout || remaining <= 0 {
 		t.Fatalf("cleanup deadline = %v, want <= %v", remaining, cleanupTimeout)
+	}
+}
+
+// TestDrainWaitReleasesBlockedResultSend guards the early-exit select paths:
+// ContainerWait sends its response on an unbuffered Result channel, so an
+// abandoned wait must still receive that send or the client goroutine and its
+// HTTP response leak.
+func TestDrainWaitReleasesBlockedResultSend(t *testing.T) {
+	result := make(chan container.WaitResponse)
+	errC := make(chan error, 1)
+	delivered := make(chan struct{})
+	go func() {
+		result <- container.WaitResponse{StatusCode: 7}
+		close(delivered)
+	}()
+
+	drainWait(client.ContainerWaitResult{Result: result, Error: errC})
+
+	select {
+	case <-delivered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("drainWait did not receive the blocked ContainerWait result")
 	}
 }
