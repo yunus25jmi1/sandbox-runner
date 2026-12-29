@@ -33,7 +33,7 @@ var (
 
 // NewDB returns a Store against the test database, applying migrations once per
 // process. It skips the test when the database is unreachable.
-func NewDB(t *testing.T) *store.Store {
+func NewDB(t testing.TB) *store.Store {
 	t.Helper()
 	dsn := dsn()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -64,7 +64,7 @@ func NewDB(t *testing.T) *store.Store {
 
 // SeedTenant inserts a fresh tenant and removes it after the test so repeated
 // runs never collide on idempotency keys.
-func SeedTenant(t *testing.T) string {
+func SeedTenant(t testing.TB) string {
 	t.Helper()
 	pool := admin(t)
 	var id string
@@ -110,7 +110,7 @@ func RevokeAPIKey(t *testing.T, rawKey string) {
 
 // SeedJobs inserts n queued jobs for a fresh tenant and returns their IDs. The
 // tenant is removed when the test ends.
-func SeedJobs(t *testing.T, n int) []string {
+func SeedJobs(t testing.TB, n int) []string {
 	t.Helper()
 	tenantID := SeedTenant(t)
 	rows, err := admin(t).Query(context.Background(), `
@@ -257,7 +257,7 @@ func migrate(dsn string) error {
 	return err
 }
 
-func admin(t *testing.T) *pgxpool.Pool {
+func admin(t testing.TB) *pgxpool.Pool {
 	t.Helper()
 	adminOnce.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

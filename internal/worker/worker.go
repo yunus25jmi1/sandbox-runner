@@ -29,7 +29,10 @@ type LogSink interface {
 	PutLog(ctx context.Context, key string, r io.Reader, size int64) error
 }
 
-const defaultLogUploadTimeout = 10 * time.Second
+const (
+	defaultLogUploadTimeout = 10 * time.Second
+	defaultStoreCallTimeout = 10 * time.Second
+)
 
 // Config controls the worker loop. A non-positive interval disables that
 // ticker; tests use that to drive the loop deterministically.
@@ -44,6 +47,10 @@ type Config struct {
 	PollInterval      time.Duration
 	// LogUploadTimeout bounds each log upload; non-positive uses 10s.
 	LogUploadTimeout time.Duration
+	// StoreCallTimeout bounds each store call made by the worker; non-positive
+	// uses 10s. A stalled Postgres must not hang claim, heartbeat, completion,
+	// reclaim, or shutdown.
+	StoreCallTimeout time.Duration
 	// LogSink is optional object storage for job logs.
 	LogSink LogSink
 }
@@ -79,6 +86,9 @@ func New(st *store.Store, runner Runner, cfg Config, logger *slog.Logger) (*Work
 	if cfg.LogUploadTimeout <= 0 {
 		cfg.LogUploadTimeout = defaultLogUploadTimeout
 	}
+	if cfg.StoreCallTimeout <= 0 {
+		cfg.StoreCallTimeout = defaultStoreCallTimeout
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -89,6 +99,13 @@ func New(st *store.Store, runner Runner, cfg Config, logger *slog.Logger) (*Work
 		log:     logger,
 		metrics: newWorkerMetrics(),
 	}, nil
+}
+
+// storeContext derives a per-call deadline from parent so a stalled Postgres
+// cannot hang a worker store call indefinitely. Callers must cancel the
+// returned function to release the timer.
+func (w *Worker) storeContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, w.cfg.StoreCallTimeout)
 }
 
 // Run claims and executes jobs until ctx is cancelled. Cancellation stops new
@@ -123,7 +140,9 @@ func (w *Worker) Run(ctx context.Context) error {
 
 	for {
 		for inflight < w.cfg.Concurrency && ctx.Err() == nil {
-			jobs, err := w.store.ClaimJobs(ctx, w.cfg.WorkerID, w.cfg.Concurrency-inflight, w.cfg.LeaseTTL)
+			claimCtx, cancelClaim := w.storeContext(ctx)
+			jobs, err := w.store.ClaimJobs(claimCtx, w.cfg.WorkerID, w.cfg.Concurrency-inflight, w.cfg.LeaseTTL)
+			cancelClaim()
 			if err != nil {
 				if ctx.Err() == nil {
 					w.log.Warn("claim jobs failed", "error", err)
@@ -195,7 +214,10 @@ func (w *Worker) execute(parent context.Context, job store.ClaimedJob) {
 		w.log.Warn("claim-path sweep failed", "job_id", job.ID, "error", err)
 	}
 
-	if err := w.store.MarkRunning(workCtx, job.ID, w.cfg.WorkerID, job.Attempts); err != nil {
+	markCtx, cancelMark := w.storeContext(workCtx)
+	err := w.store.MarkRunning(markCtx, job.ID, w.cfg.WorkerID, job.Attempts)
+	cancelMark()
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			w.log.Warn("claim lost before start", "job_id", job.ID, "attempt", job.Attempts)
 		} else {
@@ -257,7 +279,9 @@ func (w *Worker) execute(parent context.Context, job store.ClaimedJob) {
 		return
 	}
 
-	err := w.store.CompleteJob(workCtx, completion)
+	completeCtx, cancelComplete := w.storeContext(workCtx)
+	err = w.store.CompleteJob(completeCtx, completion)
+	cancelComplete()
 
 	// The heartbeat must outlive CompleteJob so a slow completion cannot let
 	// the lease lapse; it stops only now, after the guarded write returned.
@@ -295,7 +319,14 @@ func (w *Worker) startHeartbeat(ctx context.Context, job store.ClaimedJob, cance
 			case <-hbCtx.Done():
 				return
 			case <-ticker.C:
-				if err := w.store.Heartbeat(hbCtx, job.ID, w.cfg.WorkerID, job.Attempts, w.cfg.LeaseTTL); err != nil {
+				callCtx, cancelCall := w.storeContext(hbCtx)
+				err := w.store.Heartbeat(callCtx, job.ID, w.cfg.WorkerID, job.Attempts, w.cfg.LeaseTTL)
+				cancelCall()
+				if err != nil {
+					if hbCtx.Err() != nil {
+						// The heartbeat is being stopped; not a lease loss.
+						return
+					}
 					w.log.Warn("heartbeat lost; cancelling run",
 						"job_id", job.ID, "attempt", job.Attempts, "error", err)
 					close(lost)

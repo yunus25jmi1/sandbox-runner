@@ -1,0 +1,20 @@
+[Unit]
+Description=sandbox-runner worker
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+User=sandbox
+Group=sandbox
+EnvironmentFile=/etc/sandbox/env
+ExecStart=/opt/sandbox/bin/worker
+TimeoutStopSec=3720
+Restart=always
+RestartSec=2s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

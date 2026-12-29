@@ -1,11 +1,18 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 func testSpec() Spec {
@@ -190,5 +197,60 @@ func TestCleanupContextSurvivesCancelledParent(t *testing.T) {
 	}
 	if remaining := time.Until(deadline); remaining > cleanupTimeout || remaining <= 0 {
 		t.Fatalf("cleanup deadline = %v, want <= %v", remaining, cleanupTimeout)
+	}
+}
+
+// TestDrainWaitReleasesBlockedResultSend guards the early-exit select paths:
+// ContainerWait sends its response on an unbuffered Result channel, so an
+// abandoned wait must still receive that send or the client goroutine and its
+// HTTP response leak.
+func TestDrainWaitReleasesBlockedResultSend(t *testing.T) {
+	result := make(chan container.WaitResponse)
+	errC := make(chan error, 1)
+	delivered := make(chan struct{})
+	go func() {
+		result <- container.WaitResponse{StatusCode: 7}
+		close(delivered)
+	}()
+
+	drainWait(client.ContainerWaitResult{Result: result, Error: errC})
+
+	select {
+	case <-delivered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("drainWait did not receive the blocked ContainerWait result")
+	}
+}
+
+// TestDrainCutoffToleratesTruncatedStream guards finding 8: cutting the attach
+// stream off at drainTimeout can land mid-frame, which must not turn a clean
+// exit into sandbox_error.
+func TestDrainCutoffToleratesTruncatedStream(t *testing.T) {
+	stream := append(frame(streamStdout, []byte("complete")), frame(streamStdout, []byte("cut off"))[:frameHeaderLen+2]...)
+	var stdout, stderr bytes.Buffer
+	demuxErr := demux(bytes.NewReader(stream), &stdout, &stderr)
+	if demuxErr == nil {
+		t.Fatal("demux accepted a truncated frame")
+	}
+
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "truncated demux error", err: demuxErr, want: true},
+		{name: "eof", err: io.EOF, want: true},
+		{name: "unexpected eof", err: io.ErrUnexpectedEOF, want: true},
+		{name: "net closed", err: net.ErrClosed, want: true},
+		{name: "wrapped closed", err: fmt.Errorf("read: %w", net.ErrClosed), want: true},
+		{name: "other error", err: errors.New("read frame header: connection reset"), want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := drainCutoff(tt.err); got != tt.want {
+				t.Fatalf("drainCutoff(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 }

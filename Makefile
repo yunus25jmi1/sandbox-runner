@@ -1,6 +1,9 @@
 DATABASE_URL ?= postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable
 
-.PHONY: up down reset migrate seed db-check build test lint integration tf-validate bench
+TF_IMAGE ?= hashicorp/terraform:1.9.8
+TF_RUN = docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$$(pwd)/infra/oci:/work" -w /work
+
+.PHONY: up down reset migrate seed db-check build test lint integration tf-fmt tf-init tf-validate tf-plan tf-apply release bench
 
 up:
 	docker compose up -d --wait postgres
@@ -40,9 +43,31 @@ integration:
 	S3_SECRET_KEY="$${S3_SECRET_KEY:-minioadmin}" \
 	go test -race -count=1 -tags=integration ./...
 
-# Wired to infra/oci in M3-T1.
+# Format check only; does not need provider plugins.
+tf-fmt:
+	$(TF_RUN) $(TF_IMAGE) fmt -check -recursive
+
+# Real remote state; needs backend.hcl and AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY.
+tf-init:
+	$(TF_RUN) $(TF_IMAGE) init -backend-config=backend.hcl -input=false
+
+# Offline check: no backend, then fmt check and schema validation for both modules.
 tf-validate:
-	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$$(pwd)/infra/oci:/work" -w /work hashicorp/terraform:1.9.8 validate
+	$(TF_RUN) --entrypoint sh $(TF_IMAGE) -c 'set -e; terraform init -backend=false -reconfigure -input=false >/dev/null; terraform fmt -check -recursive; terraform validate; (cd bootstrap && terraform init -backend=false -reconfigure -input=false >/dev/null && terraform validate)'
+
+tf-plan:
+	$(TF_RUN) $(TF_IMAGE) plan -var-file=terraform.tfvars -input=false
+
+# Apply needs explicit human approval and a reviewed plan.
+tf-apply:
+	$(TF_RUN) $(TF_IMAGE) apply -var-file=terraform.tfvars
+
+release:
+	mkdir -p dist
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-X main.version=$${VERSION:-dev}" -o dist/api-linux-amd64 ./cmd/api
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-X main.version=$${VERSION:-dev}" -o dist/worker-linux-arm64 ./cmd/worker
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-X main.version=$${VERSION:-dev}" -o dist/migrate-linux-arm64 ./cmd/migrate
+	cd dist && rm -f SHA256SUMS && (command -v sha256sum >/dev/null 2>&1 && sha256sum api-linux-amd64 worker-linux-arm64 migrate-linux-arm64 || shasum -a 256 api-linux-amd64 worker-linux-arm64 migrate-linux-arm64) > SHA256SUMS
 
 # bench/k6/jobs.js arrives in M3-T6.
 bench:

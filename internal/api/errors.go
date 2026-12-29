@@ -11,6 +11,7 @@ const (
 	codeUnauthorized         = "unauthorized"
 	codeRateLimited          = "rate_limited"
 	codeNotFound             = "not_found"
+	codeMethodNotAllowed     = "method_not_allowed"
 	codeRequestTooLarge      = "request_too_large"
 	codeUnsupportedMediaType = "unsupported_media_type"
 	codeValidationFailed     = "validation_failed"

@@ -48,3 +48,21 @@ Status values: `pass`, `fixed in <commit>`, or `accepted risk`. No open `fail` r
   line is printed).
 - Checklist: 21 `pass`, 1 `fixed in 973a412`, 1 `accepted risk`
   (deferred `deploy.sh` in M3-T4); 0 open `fail` rows.
+
+## Post-M2-T6 doc-audit checklist additions (2026-12-21)
+
+A post-M2-T6 documentation audit added two items to the `docs/plan.md` M2-T6 review
+checklist and §5.4 checklist, with the matching error contract in `docs/spec.md` §8.
+These two items were open follow-ups at the time of the addendum and are now closed.
+The original M2-T6 rows above and the gate result remain as recorded on 2026-12-17.
+
+| # | Checklist item | Status | Evidence / notes |
+|---:|---|---|---|
+| 24 | Every error response, including router-level 404/405 and recovered handler panics, uses the stable JSON error envelope | pass | `internal/api/router.go` installs custom `NotFound` (`404 not_found`) and `MethodNotAllowed` (`405 method_not_allowed` with `Allow`) handlers that call `writeError`, and a `recoverer` that logs the panic with request ID and writes the `500 internal` envelope; `method_not_allowed` added to `internal/api/errors.go`. `requestLog` now logs in a deferred call so a panicked request is still logged. Covered by `TestRouterNotFoundEnvelope`, `TestRouterMethodNotAllowedEnvelope`, and `TestRouterRecoveredPanicEnvelope` in `internal/api/router_errors_test.go`, which also check that the response body leaks no panic or stack text. |
+| 25 | Every store/DB call (claim, reclaim, mark-running, heartbeat, complete) runs with a bounded context/deadline; a stalled DB cannot block worker shutdown or drain | pass | `internal/worker/worker.go` adds `Config.StoreCallTimeout` (default 10s) and `Worker.storeContext`, used around `ClaimJobs`, `MarkRunning`, `Heartbeat`, and `CompleteJob`; `internal/worker/reclaim.go` wraps `ReclaimExpired`. A heartbeat timeout takes the lease-loss path, and `stopHeartbeat` cancels the in-flight heartbeat call. Covered by `TestWorkerClaimStoreTimeout`, `TestWorkerMarkRunningStoreTimeout`, `TestWorkerHeartbeatStoreTimeoutCancelsRun`, `TestWorkerCompleteJobStoreTimeout`, `TestWorkerReclaimStoreTimeout`, and `TestWorkerStopHeartbeatWhileStoreBlocked` in `internal/worker/store_deadline_test.go`, all using a table lock to stall Postgres with bounded polling and no sleeps. |
+
+Re-verified on 2026-12-27: `gofmt -l .` empty, `go vet ./...` clean, unit suite and
+`-tags=integration` suite pass under `-race -count=1`, and zero `app=sandbox-runner`
+containers remain. Details in `docs/verification.md` under "Post-M2-T6 follow-ups".
+Two test assumptions about a context-timed-out query never committing were corrected
+there by asserting lease-expiry recovery and final job state instead of a log line.

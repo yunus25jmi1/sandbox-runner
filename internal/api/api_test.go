@@ -635,6 +635,16 @@ func TestAuthentication(t *testing.T) {
 			}
 		})
 	}
+
+	// Spec §4 allows any 16–128 printable ASCII key, including spaces. The
+	// bearer parser must pass every byte after "Bearer " through unchanged.
+	spaceKey := " key-with-outer-space "
+	spaceTenant := testutil.SeedTenant(t)
+	testutil.SeedAPIKey(t, spaceTenant, spaceKey)
+	rec := f.do(t, http.MethodPost, "/v1/jobs", "Bearer "+spaceKey, "auth-space-key", jsonType, jobBody(imageAlpine))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201 for a spec-valid key with spaces; body=%s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestAuthStoreErrorWithNilLogger(t *testing.T) {

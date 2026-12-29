@@ -1,0 +1,108 @@
+#cloud-config
+# ARM-1: PostgreSQL 17 from PGDG + worker unit. It does not run migrations;
+# deploy.sh runs ./migrate before (re)starting the worker.
+# Terraform templatefile: dollar-brace expressions are plan-time values;
+# shell variables use plain dollar names.
+
+package_update: true
+packages:
+  - ca-certificates
+  - curl
+  - gnupg
+
+write_files:
+  - path: /etc/sandbox/env
+    owner: root:root
+    permissions: "0600"
+    content: |
+      DATABASE_URL=postgres://sandbox:${db_password}@10.0.2.11:5432/sandbox?sslmode=disable
+      ALLOWED_IMAGE_PREFIXES=${allowed_image_prefixes}
+      S3_ENDPOINT=https://${object_storage_namespace}.compat.objectstorage.${region}.oraclecloud.com
+      S3_ACCESS_KEY=${s3_access_key}
+      S3_SECRET_KEY=${s3_secret_key}
+      S3_BUCKET=sandbox-logs
+      S3_REGION=${region}
+      S3_USE_SSL=true
+      WORKER_METRICS_ADDR=127.0.0.1:9091
+      WORKER_CONCURRENCY=1
+      LEASE_TTL=60s
+      HEARTBEAT_INTERVAL=15s
+      RECLAIM_INTERVAL=20s
+      SWEEP_INTERVAL=60s
+      WORKER_POLL_INTERVAL=1s
+      LOG_UPLOAD_TIMEOUT=10s
+
+  - path: /etc/sandbox/api_key_hash
+    owner: root:root
+    permissions: "0600"
+    content: "${api_key_hash}"
+
+  - path: /usr/local/bin/sandbox-fetch
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      set -eu
+      url="$1"; dest="$2"; want="$3"
+      tmp="$(mktemp)"
+      trap 'rm -f "$tmp"' EXIT
+      curl -fsSL "$url" -o "$tmp"
+      echo "$want  $tmp" | sha256sum -c -
+      install -m 0755 "$tmp" "$dest"
+
+  - path: /usr/local/bin/sandbox-setup-postgres
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      set -eu
+      conf=/etc/postgresql/17/main/postgresql.conf
+      hba=/etc/postgresql/17/main/pg_hba.conf
+      sed -i "s/^#\?listen_addresses.*/listen_addresses = '10.0.2.11'/" "$conf"
+      grep -q "^host[[:space:]]*sandbox[[:space:]]*sandbox[[:space:]]*10.0.2.0/24" "$hba" || \
+        printf 'host sandbox sandbox 10.0.2.0/24 scram-sha-256\n' >> "$hba"
+      systemctl enable --now postgresql
+      runuser -u postgres -- psql -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_roles WHERE rolname='sandbox'" | grep -q 1 || \
+        runuser -u postgres -- psql -v ON_ERROR_STOP=1 -c "CREATE ROLE sandbox LOGIN PASSWORD '${db_password}'"
+      runuser -u postgres -- psql -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_database WHERE datname='sandbox'" | grep -q 1 || \
+        runuser -u postgres -- createdb -O sandbox sandbox
+      systemctl restart postgresql
+
+  - path: /etc/systemd/system/sandbox-worker.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=sandbox-runner worker
+      After=network-online.target docker.service
+      Wants=network-online.target docker.service
+
+      [Service]
+      Type=simple
+      User=sandbox
+      Group=sandbox
+      EnvironmentFile=/etc/sandbox/env
+      ExecStart=/opt/sandbox/bin/worker
+      TimeoutStopSec=3720
+      Restart=always
+      RestartSec=2s
+      NoNewPrivileges=yes
+      ProtectSystem=strict
+      ProtectHome=yes
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - install -d -m 0755 /etc/apt/keyrings
+  - bash -c 'curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /etc/apt/keyrings/pgdg.gpg'
+  - bash -c 'echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+  - apt-get update
+  - DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql-17 postgresql-client-17 docker.io
+  - useradd --system --create-home --home-dir /opt/sandbox --shell /usr/sbin/nologin sandbox
+  - install -d -m 0755 -o sandbox -g sandbox /opt/sandbox/bin
+  - usermod -aG docker sandbox
+  - systemctl enable --now docker
+  - /usr/local/bin/sandbox-setup-postgres
+  - systemctl daemon-reload
+  - systemctl enable sandbox-worker

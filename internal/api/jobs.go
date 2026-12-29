@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -345,6 +346,9 @@ func normalizeAndValidate(req *submitRequest, allowedImages []string) (canonical
 	if argvBytes(argv) > maxArgvBytes {
 		add("argv", "argv must total at most 64 KiB")
 	}
+	if argvHasNUL(argv) {
+		add("argv", "argv elements must not contain NUL bytes")
+	}
 
 	env, err := decodeEnv(req.Env)
 	if err != nil {
@@ -357,6 +361,9 @@ func normalizeAndValidate(req *submitRequest, allowedImages []string) (canonical
 	if envBytes(env) > maxEnvBytes {
 		add("env", "env must total at most 64 KiB")
 	}
+	for _, issue := range envIssues(env) {
+		add("env", issue)
+	}
 
 	stdin, err := decodeOptionalString(req.Stdin)
 	if err != nil {
@@ -364,6 +371,9 @@ func normalizeAndValidate(req *submitRequest, allowedImages []string) (canonical
 	}
 	if stdin != nil && len(*stdin) > maxStdinBytes {
 		add("stdin", "stdin must be at most 64 KiB")
+	}
+	if stdin != nil && strings.IndexByte(*stdin, 0) >= 0 {
+		add("stdin", "stdin must not contain NUL bytes")
 	}
 
 	timeout := optionalIntOr(req.TimeoutSeconds, "timeout_seconds", defaultTimeoutSeconds, add)
@@ -578,6 +588,63 @@ func argvBytes(argv []string) int {
 		total += len(arg)
 	}
 	return total
+}
+
+func argvHasNUL(argv []string) bool {
+	for _, arg := range argv {
+		if strings.IndexByte(arg, 0) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// envIssues validates env keys and values that Postgres and Docker cannot
+// safely represent: NUL bytes (rejected by Postgres text/jsonb), empty or
+// '='-bearing keys (which corrupt KEY=value container env), and control
+// characters in keys. Keys are sorted so details are deterministic even though
+// env is decoded into a map.
+func envIssues(env map[string]string) []string {
+	keys := make([]string, 0, len(env))
+	for key := range env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	var issues []string
+	seen := make(map[string]bool)
+	addIssue := func(issue string) {
+		if !seen[issue] {
+			seen[issue] = true
+			issues = append(issues, issue)
+		}
+	}
+	for _, key := range keys {
+		if key == "" {
+			addIssue("env keys must not be empty")
+		}
+		if strings.IndexByte(key, '=') >= 0 {
+			addIssue("env keys must not contain '='")
+		}
+		if strings.IndexByte(key, 0) >= 0 {
+			addIssue("env keys must not contain NUL bytes")
+		} else if hasControlByte(key) {
+			addIssue("env keys must not contain control characters")
+		}
+		if strings.IndexByte(env[key], 0) >= 0 {
+			addIssue("env values must not contain NUL bytes")
+		}
+	}
+	return issues
+}
+
+func hasControlByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func envBytes(env map[string]string) int {

@@ -1,0 +1,13 @@
+# Copy to terraform.tfvars (gitignored) and fill in real values.
+
+tenancy_ocid     = "ocid1.tenancy.oc1..example"
+user_ocid        = "ocid1.user.oc1..example"
+fingerprint      = "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"
+private_key_path = "/path/to/oci_api_key.pem"
+region           = "eu-frankfurt-1"
+compartment_ocid = "ocid1.compartment.oc1..example"
+
+state_bucket_name = "sandbox-tfstate"
+logs_bucket_name  = "sandbox-logs"
+app_user_name     = "sandbox-runner-app"
+app_group_name    = "sandbox-runner-app"

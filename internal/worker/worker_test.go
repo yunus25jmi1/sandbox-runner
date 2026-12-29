@@ -870,16 +870,16 @@ func TestWorkerReclaimSweepsExhaustedOnly(t *testing.T) {
 	}
 }
 
-// Case 7: the startup sweep removes a terminal job's container and keeps a live
-// queued job's container.
+// Case 7: the startup sweep removes containers for terminal jobs and queued
+// jobs (which own no live attempt) and keeps a leased or running job's container
+// at its current attempt.
 func TestWorkerStartupSweep(t *testing.T) {
 	st := testutil.NewDB(t)
 	ctx := context.Background()
 
-	ids := testutil.SeedJobs(t, 2)
-	seeded := map[string]bool{ids[0]: true, ids[1]: true}
-
-	terminal := claimOneOf(t, st, "setup-worker", seeded)
+	// Terminal job: claimed, marked running, and completed successfully.
+	terminalID := testutil.SeedJobs(t, 1)[0]
+	terminal := claimOneOf(t, st, "setup-worker", map[string]bool{terminalID: true})
 	if terminal.Attempts != 1 {
 		t.Fatalf("terminal claim attempts = %d, want 1", terminal.Attempts)
 	}
@@ -897,20 +897,33 @@ func TestWorkerStartupSweep(t *testing.T) {
 		t.Fatalf("CompleteJob() error = %v", err)
 	}
 
-	var liveID string
-	for _, id := range ids {
-		if id != terminal.ID {
-			liveID = id
-			break
-		}
+	// Running job: claimed and marked running; it stays live for the whole test.
+	runningID := testutil.SeedJobs(t, 1)[0]
+	running := claimOneOf(t, st, "setup-worker", map[string]bool{runningID: true})
+	if running.Attempts != 1 {
+		t.Fatalf("running claim attempts = %d, want 1", running.Attempts)
 	}
-	if liveID == "" {
-		t.Fatal("could not identify the live job")
+	if err := st.MarkRunning(ctx, running.ID, "setup-worker", running.Attempts); err != nil {
+		t.Fatalf("MarkRunning() error = %v", err)
 	}
+
+	// Leased job: claimed but not yet marked running; it also stays live.
+	leasedID := testutil.SeedJobs(t, 1)[0]
+	leased := claimOneOf(t, st, "setup-worker", map[string]bool{leasedID: true})
+	if leased.Attempts != 1 {
+		t.Fatalf("leased claim attempts = %d, want 1", leased.Attempts)
+	}
+
+	// Queued job: no attempt has started, so any container carrying its ID is
+	// stale even when its attempt number matches the row.
+	queuedID := testutil.SeedJobs(t, 1)[0]
 
 	refs := []sandbox.ContainerRef{
 		{ID: "terminal-container", JobID: terminal.ID, Attempt: terminal.Attempts},
-		{ID: "live-container", JobID: liveID, Attempt: 0},
+		{ID: "queued-container", JobID: queuedID, Attempt: 0},
+		{ID: "running-container", JobID: running.ID, Attempt: running.Attempts},
+		{ID: "running-stale-container", JobID: running.ID, Attempt: running.Attempts - 1},
+		{ID: "leased-container", JobID: leased.ID, Attempt: leased.Attempts},
 	}
 	runner := newFakeRunner(sandbox.Result{ExitCode: 0})
 	runner.sweepsFn = func(call int) []sandbox.ContainerRef {
@@ -923,7 +936,8 @@ func TestWorkerStartupSweep(t *testing.T) {
 	w := newTestWorker(t, st, runner, testWorkerConfig())
 	h := startWorker(t, w)
 
-	waitJobStatus(t, st, liveID, "succeeded")
+	// The worker claims and completes the queued job after the startup sweep.
+	waitJobStatus(t, st, queuedID, "succeeded")
 	h.cancel()
 	h.wait(t)
 
@@ -931,10 +945,21 @@ func TestWorkerStartupSweep(t *testing.T) {
 	if len(sweeps) == 0 {
 		t.Fatal("recorded no sweeps")
 	}
-	if len(sweeps[0].removed) != 1 || sweeps[0].removed[0] != "terminal-container" {
-		t.Fatalf("startup sweep removed %v, want [terminal-container]", sweeps[0].removed)
+	assertRemovedContainers(t, sweeps[0].removed,
+		"terminal-container", "queued-container", "running-stale-container")
+	assertRemovedContainers(t, runner.removedContainers(),
+		"terminal-container", "queued-container", "running-stale-container")
+
+	runningJob := getJob(t, st, running.ID)
+	if runningJob.Status != "running" || runningJob.Attempts != running.Attempts {
+		t.Fatalf("running job = (%q, attempts %d), want (running, %d)",
+			runningJob.Status, runningJob.Attempts, running.Attempts)
 	}
-	assertRemovedContainers(t, runner.removedContainers(), "terminal-container")
+	leasedJob := getJob(t, st, leased.ID)
+	if leasedJob.Status != "leased" || leasedJob.Attempts != leased.Attempts {
+		t.Fatalf("leased job = (%q, attempts %d), want (leased, %d)",
+			leasedJob.Status, leasedJob.Attempts, leased.Attempts)
+	}
 }
 
 // Case 8: shutdown stops claiming but waits for the in-flight run and records

@@ -24,7 +24,9 @@ func (w *Worker) reclaimLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			results, err := w.store.ReclaimExpired(ctx)
+			reclaimCtx, cancelReclaim := w.storeContext(ctx)
+			results, err := w.store.ReclaimExpired(reclaimCtx)
+			cancelReclaim()
 			if err != nil {
 				if ctx.Err() == nil {
 					w.log.Warn("reclaim expired leases failed", "error", err)

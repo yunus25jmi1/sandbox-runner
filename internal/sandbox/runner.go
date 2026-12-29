@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"time"
 
@@ -48,6 +49,24 @@ func dockerCallContext(parent context.Context) (context.Context, context.CancelF
 	return context.WithTimeout(parent, dockerCallTimeout)
 }
 
+// drainWait consumes a ContainerWait delivery that the select below abandoned.
+// ContainerWait sends on an unbuffered Result channel, so without a receiver
+// its client goroutine would stay parked and never close the HTTP response.
+func drainWait(wait client.ContainerWaitResult) {
+	go func() {
+		select {
+		case <-wait.Result:
+		case <-wait.Error:
+		}
+	}()
+}
+
+// drainCutoff reports whether err is the expected truncation or close produced
+// by cutting off the attach stream at drainTimeout.
+func drainCutoff(err error) bool {
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 // Run executes spec and returns its result. The container is removed before
 // Run returns on every path, including create/start/attach failures.
 func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr error) {
@@ -85,7 +104,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 	defer func() {
 		cleanupCtx, cancel := cleanupContext(ctx)
 		defer cancel()
-		if _, err := r.cli.ContainerRemove(cleanupCtx, containerID, client.ContainerRemoveOptions{Force: true}); err != nil {
+		if _, err := r.cli.ContainerRemove(cleanupCtx, containerID, client.ContainerRemoveOptions{Force: true}); err != nil && !isDockerNotFound(err) {
 			removeErr := fmt.Errorf("remove container %s: %w", containerID, err)
 			result.Err = errors.Join(result.Err, removeErr)
 			runErr = errors.Join(runErr, removeErr)
@@ -150,6 +169,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 		}
 	case <-runCtx.Done():
 		stoppedByContext = true
+		drainWait(wait)
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			result.TimedOut = true
 		} else {
@@ -173,6 +193,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 			result.ExitCode = int(settled.StatusCode)
 		case <-exit.Error:
 		case <-stopCtx.Done():
+			drainWait(exit)
 		}
 		cancelStop()
 	}
@@ -200,7 +221,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 		}
 	case <-drainTimer.C:
 		attach.Close()
-		if err := <-demuxDone; err != nil && !errors.Is(err, net.ErrClosed) {
+		if err := <-demuxDone; err != nil && !drainCutoff(err) {
 			runErr = errors.Join(runErr, fmt.Errorf("demux container %s output: %w", containerID, err))
 		}
 	}

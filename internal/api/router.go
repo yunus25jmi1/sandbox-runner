@@ -1,7 +1,9 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -11,18 +13,76 @@ import (
 // router builds the HTTP surface. Only /v1/* requires authentication; healthz
 // stays reachable for the load balancer.
 func (s *Server) router() http.Handler {
-	r := chi.NewRouter()
-	r.Use(s.metricsMiddleware, middleware.RequestID, middleware.Recoverer, s.requestLog)
+	mux := chi.NewRouter()
+	mux.Use(s.metricsMiddleware, middleware.RequestID, s.requestLog, s.recoverer)
 
-	r.Get("/healthz", s.health)
+	mux.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, codeNotFound, "route not found")
+	})
+	mux.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		for _, method := range allowedMethodsFor(mux, r.URL.Path) {
+			w.Header().Add("Allow", method)
+		}
+		writeError(w, http.StatusMethodNotAllowed, codeMethodNotAllowed, "method not allowed")
+	})
 
-	r.Group(func(r chi.Router) {
+	mux.Get("/healthz", s.health)
+
+	mux.Group(func(r chi.Router) {
 		r.Use(s.requireAuth)
 		r.With(s.rateLimit).Post("/v1/jobs", s.submitJob)
 		r.Get("/v1/jobs/{id}", s.getJob)
 		r.Get("/v1/jobs/{id}/logs", s.getJobLogs)
 	})
-	return r
+	return mux
+}
+
+// allowedMethodsFor lists the methods the router would accept for path, so a
+// 405 response keeps the standard Allow header.
+func allowedMethodsFor(mux *chi.Mux, path string) []string {
+	var allowed []string
+	for _, method := range []string{
+		http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodHead, http.MethodOptions,
+	} {
+		if mux.Match(chi.NewRouteContext(), method, path) {
+			allowed = append(allowed, method)
+		}
+	}
+	return allowed
+}
+
+// recoverer turns a handler panic into the spec's 500 internal envelope. The
+// panic value and stack go to the structured log only; clients never see them.
+func (s *Server) recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				if rec == http.ErrAbortHandler {
+					panic(rec)
+				}
+				s.logger().Error("panic recovered",
+					"method", r.Method,
+					"route", routeLabel(r),
+					"request_id", middleware.GetReqID(r.Context()),
+					"panic_type", fmt.Sprintf("%T", rec),
+					"stack", string(debug.Stack()),
+				)
+				writeInternal(w)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// routeLabel returns the chi route pattern, or "unmatched" when routing did not
+// select a pattern. Raw paths are never used as labels.
+func routeLabel(r *http.Request) string {
+	route := chi.RouteContext(r.Context()).RoutePattern()
+	if route == "" {
+		return "unmatched"
+	}
+	return route
 }
 
 // requestLog records method, route pattern, status, and duration. It logs the
@@ -31,18 +91,15 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		defer func() {
+			s.logger().Info("http request",
+				"method", r.Method,
+				"route", routeLabel(r),
+				"status", ww.Status(),
+				"duration_ms", time.Since(start).Milliseconds(),
+				"request_id", middleware.GetReqID(r.Context()),
+			)
+		}()
 		next.ServeHTTP(ww, r)
-
-		route := chi.RouteContext(r.Context()).RoutePattern()
-		if route == "" {
-			route = "unmatched"
-		}
-		s.logger().Info("http request",
-			"method", r.Method,
-			"route", route,
-			"status", ww.Status(),
-			"duration_ms", time.Since(start).Milliseconds(),
-			"request_id", middleware.GetReqID(r.Context()),
-		)
 	})
 }

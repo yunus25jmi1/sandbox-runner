@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
 )
 
@@ -50,6 +51,10 @@ func sweep(ctx context.Context, containers containerLister, keep func(ContainerR
 			continue
 		}
 		if err := containers.RemoveContainer(ctx, ref.ID); err != nil {
+			if isDockerNotFound(err) {
+				// Another sweeper or Runner.Run's deferred removal won the race.
+				continue
+			}
 			return fmt.Errorf("remove container %s: %w", ref.ID, err)
 		}
 	}
@@ -58,6 +63,11 @@ func sweep(ctx context.Context, containers containerLister, keep func(ContainerR
 
 type dockerContainers struct {
 	cli *client.Client
+}
+
+// isDockerNotFound reports whether err is the Docker API's NotFound class.
+func isDockerNotFound(err error) bool {
+	return errdefs.IsNotFound(err)
 }
 
 func (d dockerContainers) ListContainers(ctx context.Context) ([]ContainerRef, error) {
@@ -73,14 +83,16 @@ func (d dockerContainers) ListContainers(ctx context.Context) ([]ContainerRef, e
 
 	refs := make([]ContainerRef, 0, len(listed.Items))
 	for _, item := range listed.Items {
-		rawAttempt, ok := item.Labels[labelAttempt]
-		if !ok {
-			return nil, fmt.Errorf("container %s is missing label %s", item.ID, labelAttempt)
+		attempt := -1 // safe sentinel: keep predicates reject a negative attempt
+		if rawAttempt, ok := item.Labels[labelAttempt]; ok {
+			parsed, err := strconv.Atoi(rawAttempt)
+			if err == nil {
+				attempt = parsed
+			}
 		}
-		attempt, err := strconv.Atoi(rawAttempt)
-		if err != nil {
-			return nil, fmt.Errorf("container %s has invalid %s label %q: %w", item.ID, labelAttempt, rawAttempt, err)
-		}
+		// A missing or unparseable attempt label must not abort the sweep: the
+		// container is still listed with Attempt -1 so the keep predicate
+		// rejects it and the sweep removes it.
 		refs = append(refs, ContainerRef{
 			ID:      item.ID,
 			JobID:   item.Labels[labelJobID],

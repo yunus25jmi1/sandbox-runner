@@ -108,7 +108,8 @@ func Load() (Config, error) {
 }
 
 // LoadWorker reads worker configuration from the environment, applies explicit
-// defaults, and rejects a missing DatabaseURL or an unparseable duration/count.
+// defaults, and rejects a missing DatabaseURL, an unparseable duration/count,
+// or a non-positive interval. HeartbeatInterval must be shorter than LeaseTTL.
 func LoadWorker() (WorkerConfig, error) {
 	dsn, err := DatabaseURL()
 	if err != nil {
@@ -141,7 +142,16 @@ func LoadWorker() (WorkerConfig, error) {
 		if err != nil {
 			return WorkerConfig{}, err
 		}
+		if parsed <= 0 {
+			return WorkerConfig{}, fmt.Errorf("%s must be positive, got %s", d.name, parsed)
+		}
 		*d.target = parsed
+	}
+	if cfg.HeartbeatInterval >= cfg.LeaseTTL {
+		return WorkerConfig{}, fmt.Errorf(
+			"HEARTBEAT_INTERVAL (%s) must be less than LEASE_TTL (%s)",
+			cfg.HeartbeatInterval, cfg.LeaseTTL,
+		)
 	}
 
 	concurrency, err := getint("WORKER_CONCURRENCY", defaultWorkerConcurrency)
