@@ -83,13 +83,10 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 		return result, runErr
 	}
 
-	cfg, hostCfg := config(spec, r.runtime)
+	createdAt := time.Now()
+	cfg, hostCfg := config(spec, r.runtime, createdAt)
 
-	runTimeout := spec.Timeout
-	if runTimeout <= 0 {
-		runTimeout = maxRunTimeout
-	}
-	runCtx, cancel := context.WithTimeout(ctx, runTimeout)
+	runCtx, cancel := context.WithTimeout(ctx, effectiveTimeout(spec))
 	defer cancel()
 
 	created, err := r.cli.ContainerCreate(runCtx, client.ContainerCreateOptions{

@@ -261,6 +261,16 @@ restarts and its startup sweep sees the job is terminal, queued, or at a newer
 attempt. `scripts/failover.sh` encodes exactly this: ARM-2's attempt-1 container is
 reaped by ARM-2's own startup sweep after it is unmasked and started, not by ARM-1.
 
+**Host deadline reaper.** Every sandbox container also carries `sandbox.deadline`, a
+Unix epoch set at creation to creation time + the job timeout + a 30 s grace. Each
+worker VM runs `sandbox-reaper.timer` every 30 s, which invokes the one-shot
+`/opt/sandbox/bin/worker reap` subcommand in its own process, independent of the
+worker. The subcommand lists `app=sandbox-runner` containers on the local Docker
+daemon, force-removes any with a parseable `sandbox.deadline` at or before now, ignores
+containers with a missing or invalid label, and treats Docker NotFound on remove as
+success. It never contacts a remote Docker API, so a SIGKILLed worker can leave a
+container running for at most its deadline plus the timer interval.
+
 Restating the contract: execution is **at-least-once**. A crash or lease loss can run a
 job twice; the guards above keep the database consistent, and duplicate-work
 suppression belongs to the client's `Idempotency-Key` at submission time.

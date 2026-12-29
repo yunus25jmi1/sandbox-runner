@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -35,10 +36,11 @@ func testSpec() Spec {
 }
 
 // TestConfigIsolation asserts every control in docs/spec.md §9 from the pure
-// builder, plus all three labels Sweep relies on.
+// builder, plus every label Sweep and the reaper rely on.
 func TestConfigIsolation(t *testing.T) {
 	spec := testSpec()
-	cfg, host := config(spec, "runsc")
+	createdAt := time.Unix(1_700_000_000, 0)
+	cfg, host := config(spec, "runsc", createdAt)
 
 	if host.Init == nil {
 		t.Fatal("init is nil")
@@ -63,9 +65,10 @@ func TestConfigIsolation(t *testing.T) {
 		{"stdin once", cfg.StdinOnce, true},
 		{"no tty", cfg.Tty, false},
 		{"labels", cfg.Labels, map[string]string{
-			"app":             "sandbox-runner",
-			"sandbox.job_id":  "job-1",
-			"sandbox.attempt": "3",
+			"app":              "sandbox-runner",
+			"sandbox.job_id":   "job-1",
+			"sandbox.attempt":  "3",
+			"sandbox.deadline": "1700000035",
 		}},
 		{"runtime", host.Runtime, "runsc"},
 		{"network none", string(host.NetworkMode), "none"},
@@ -105,14 +108,41 @@ func TestConfigIsPure(t *testing.T) {
 	spec := testSpec()
 	want := testSpec()
 
-	firstCfg, firstHost := config(spec, "runsc")
-	secondCfg, secondHost := config(spec, "runsc")
+	createdAt := time.Unix(1_700_000_000, 0)
+	firstCfg, firstHost := config(spec, "runsc", createdAt)
+	secondCfg, secondHost := config(spec, "runsc", createdAt)
 
 	if !reflect.DeepEqual(firstCfg, secondCfg) || !reflect.DeepEqual(firstHost, secondHost) {
 		t.Fatal("config returned different results for the same spec")
 	}
 	if !reflect.DeepEqual(spec, want) {
 		t.Fatalf("config mutated the spec: got %#v, want %#v", spec, want)
+	}
+}
+
+// TestConfigDeadlineLabel asserts the hard deadline is creation + timeout +
+// grace, including the max-timeout fallback for a non-positive timeout.
+func TestConfigDeadlineLabel(t *testing.T) {
+	createdAt := time.Unix(1_700_000_000, 0)
+	tests := []struct {
+		name    string
+		timeout time.Duration
+		want    time.Time
+	}{
+		{name: "positive timeout", timeout: 5 * time.Second, want: createdAt.Add(5*time.Second + deadlineGrace)},
+		{name: "zero timeout falls back to max", timeout: 0, want: createdAt.Add(maxRunTimeout + deadlineGrace)},
+		{name: "negative timeout falls back to max", timeout: -time.Second, want: createdAt.Add(maxRunTimeout + deadlineGrace)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := testSpec()
+			spec.Timeout = tt.timeout
+			cfg, _ := config(spec, "runsc", createdAt)
+			want := strconv.FormatInt(tt.want.Unix(), 10)
+			if got := cfg.Labels["sandbox.deadline"]; got != want {
+				t.Fatalf("sandbox.deadline = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

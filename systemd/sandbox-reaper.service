@@ -1,0 +1,13 @@
+[Unit]
+Description=sandbox-runner deadline reaper
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=sandbox
+Group=sandbox
+ExecStart=/opt/sandbox/bin/worker reap
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

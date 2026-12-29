@@ -1,0 +1,11 @@
+[Unit]
+Description=sandbox-runner deadline reaper timer
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=sandbox-reaper.service
+
+[Install]
+WantedBy=timers.target
