@@ -52,7 +52,13 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("create sandbox client: %w", err)
 	}
-	runner := sandbox.NewRunner(cli)
+	runtimeCtx, cancelRuntime := context.WithTimeout(ctx, 15*time.Second)
+	err = sandbox.RequireRuntime(runtimeCtx, cli, sandboxRuntime)
+	cancelRuntime()
+	if err != nil {
+		return fmt.Errorf("sandbox runtime: %w", err)
+	}
+	runner := sandbox.NewRunner(cli, sandboxRuntime)
 
 	workerID := os.Getenv("WORKER_ID")
 	if workerID == "" {

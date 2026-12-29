@@ -50,6 +50,24 @@ write_files:
       echo "$want  $tmp" | sha256sum -c -
       install -m 0755 "$tmp" "$dest"
 
+  - path: /usr/local/bin/sandbox-setup-runsc
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      set -eu
+      version=20260817.0
+      base="https://storage.googleapis.com/gvisor/releases/release/$version/aarch64"
+      tmp="$(mktemp -d)"
+      trap 'rm -rf "$tmp"' EXIT
+      curl -fsSL "$base/runsc" -o "$tmp/runsc"
+      curl -fsSL "$base/runsc.sha512" -o "$tmp/runsc.sha512"
+      (cd "$tmp" && sha512sum -c runsc.sha512)
+      install -m 0755 "$tmp/runsc" /usr/local/bin/runsc
+      runsc install
+      systemctl restart docker
+      docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
+
   - path: /usr/local/bin/sandbox-setup-postgres
     owner: root:root
     permissions: "0755"
@@ -102,6 +120,7 @@ runcmd:
   - install -d -m 0755 -o sandbox -g sandbox /opt/sandbox/bin
   - usermod -aG docker sandbox
   - systemctl enable --now docker
+  - /usr/local/bin/sandbox-setup-runsc
   - /usr/local/bin/sandbox-setup-postgres
   - systemctl daemon-reload
   - systemctl enable sandbox-worker

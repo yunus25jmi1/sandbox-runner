@@ -135,6 +135,19 @@ harden_env() {
   remote "$host" "sudo chown root:root /etc/sandbox/env && sudo chmod 0600 /etc/sandbox/env"
 }
 
+preflight_runsc() {
+  local host="$1"
+  local runtimes
+  if ! runtimes="$(remote "$host" "docker info --format '{{json .Runtimes}}'")"; then
+    echo "cannot query Docker runtimes on $host; refusing to restart worker" >&2
+    exit 1
+  fi
+  if [[ "$runtimes" != *'"runsc"'* ]]; then
+    echo "runsc runtime missing on $host (runtimes: $runtimes); refusing to restart worker" >&2
+    exit 1
+  fi
+}
+
 HASH_API="$(sha_for api-linux-amd64)"
 HASH_WORKER="$(sha_for worker-linux-arm64)"
 HASH_MIGRATE="$(sha_for migrate-linux-arm64)"
@@ -158,6 +171,10 @@ install_unit "$API_HOST" sandbox-api.service
 harden_env "$ARM1_HOST"
 harden_env "$ARM2_HOST"
 harden_env "$API_HOST"
+
+echo "==> preflight worker runsc runtime"
+preflight_runsc "$ARM1_HOST"
+preflight_runsc "$ARM2_HOST"
 
 echo "==> restart services"
 remote "$ARM1_HOST" "sudo systemctl daemon-reload && sudo systemctl enable sandbox-worker && sudo systemctl restart sandbox-worker"

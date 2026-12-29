@@ -94,11 +94,16 @@ func buildBinaries(t *testing.T) testBinaries {
 	dir := t.TempDir()
 	root := repoRoot(t)
 
-	build := func(name, pkg string) string {
+	build := func(name, pkg string, tags ...string) string {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		out := filepath.Join(dir, name)
-		cmd := exec.CommandContext(ctx, "go", "build", "-race", "-o", out, pkg)
+		args := []string{"build", "-race"}
+		if len(tags) > 0 {
+			args = append(args, "-tags", strings.Join(tags, ","))
+		}
+		args = append(args, "-o", out, pkg)
+		cmd := exec.CommandContext(ctx, "go", args...)
 		cmd.Dir = root
 		combined, err := cmd.CombinedOutput()
 		if err != nil {
@@ -108,8 +113,10 @@ func buildBinaries(t *testing.T) testBinaries {
 	}
 
 	builtBinaries = testBinaries{
-		api:    build("api", "./cmd/api"),
-		worker: build("worker", "./cmd/worker"),
+		api: build("api", "./cmd/api"),
+		// The local Docker daemon has no gVisor; the integration-tagged worker
+		// constructs the runner with runc explicitly.
+		worker: build("worker", "./cmd/worker", "integration"),
 	}
 	return builtBinaries
 }
