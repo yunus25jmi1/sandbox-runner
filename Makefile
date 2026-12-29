@@ -69,6 +69,9 @@ release:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-X main.version=$${VERSION:-dev}" -o dist/migrate-linux-arm64 ./cmd/migrate
 	cd dist && rm -f SHA256SUMS && (command -v sha256sum >/dev/null 2>&1 && sha256sum api-linux-amd64 worker-linux-arm64 migrate-linux-arm64 || shasum -a 256 api-linux-amd64 worker-linux-arm64 migrate-linux-arm64) > SHA256SUMS
 
-# bench/k6/jobs.js arrives in M3-T6.
+# k6 reads BASE_URL and API_KEY from the environment; IMAGE overrides the
+# default multi-arch alpine:3.20 manifest-list digest.
 bench:
-	docker run --rm --network host -v "$$(pwd)/bench/k6:/scripts" grafana/k6:0.54.0 run /scripts/jobs.js
+	docker run --rm --network host \
+		-e BASE_URL -e API_KEY -e IMAGE -e RATE -e ITERATIONS -e POLL_TIMEOUT_MS \
+		-v "$$(pwd)/bench/k6:/scripts" grafana/k6:0.54.0 run /scripts/jobs.js
