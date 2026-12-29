@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -277,6 +278,40 @@ func TestWorkerClaimStoreTimeout(t *testing.T) {
 	})
 	h.cancel()
 	h.wait(t, 15*time.Second)
+}
+
+// A stalled GetJobByID during a sweep is bounded by StoreCallTimeout instead of
+// hanging the sweep loop on the long-lived run context.
+func TestWorkerSweepStoreTimeout(t *testing.T) {
+	st := testutil.NewDB(t)
+	runner := newFakeRunner(sandbox.Result{})
+	runner.sweepsFn = func(int) []sandbox.ContainerRef {
+		return []sandbox.ContainerRef{{
+			ID:      "ctr-sweep",
+			JobID:   "00000000-0000-0000-0000-000000000001",
+			Attempt: 1,
+		}}
+	}
+	cfg := deadlineTestConfig()
+	cfg.StoreCallTimeout = 100 * time.Millisecond
+	logs := &logBuffer{}
+	w := deadlineNewWorker(t, st, runner, cfg, logs)
+
+	release := lockJobsTable(t)
+	done := make(chan error, 1)
+	go func() { done <- w.sweepOnce(context.Background()) }()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("sweepOnce() error = %v, want context deadline exceeded", err)
+		}
+	case <-time.After(5 * time.Second):
+		release()
+		<-done
+		t.Fatal("sweepOnce GetJobByID was not bounded by StoreCallTimeout")
+	}
+	release()
 }
 
 // A stalled MarkRunning times out, abandons the attempt, and leaves the job

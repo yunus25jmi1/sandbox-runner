@@ -9,6 +9,7 @@ User=sandbox
 Group=sandbox
 EnvironmentFile=/etc/sandbox/env
 ExecStart=/opt/sandbox/bin/worker
+TimeoutStopSec=3720
 Restart=always
 RestartSec=2s
 NoNewPrivileges=yes

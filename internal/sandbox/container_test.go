@@ -3,16 +3,20 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/containerd/errdefs"
 )
 
 type fakeContainers struct {
-	refs    []ContainerRef
-	removed []string
-	keepErr error
+	refs       []ContainerRef
+	removed    []string
+	keepErr    error
+	removeErrs map[string]error
 }
 
 func (f *fakeContainers) ListContainers(context.Context) ([]ContainerRef, error) {
@@ -20,6 +24,9 @@ func (f *fakeContainers) ListContainers(context.Context) ([]ContainerRef, error)
 }
 
 func (f *fakeContainers) RemoveContainer(_ context.Context, id string) error {
+	if err := f.removeErrs[id]; err != nil {
+		return err
+	}
 	f.removed = append(f.removed, id)
 	return nil
 }
@@ -43,6 +50,48 @@ func TestSweepKeep(t *testing.T) {
 	want := []string{"ctr-a1", "ctr-b2"}
 	if !reflect.DeepEqual(fake.removed, want) {
 		t.Fatalf("removed = %v, want %v", fake.removed, want)
+	}
+}
+
+// TestSweepToleratesNotFoundOnRemove guards the concurrent-sweep race: a
+// container already removed by another sweeper is success, not a batch abort.
+func TestSweepToleratesNotFoundOnRemove(t *testing.T) {
+	fake := &fakeContainers{
+		refs: []ContainerRef{
+			{ID: "ctr-gone", JobID: "job-a", Attempt: 1},
+			{ID: "ctr-live", JobID: "job-b", Attempt: 1},
+		},
+		removeErrs: map[string]error{
+			"ctr-gone": fmt.Errorf("remove container: %w", errdefs.ErrNotFound),
+		},
+	}
+
+	err := sweep(context.Background(), fake, func(ContainerRef) (bool, error) {
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if !reflect.DeepEqual(fake.removed, []string{"ctr-live"}) {
+		t.Fatalf("removed = %v, want [ctr-live]", fake.removed)
+	}
+}
+
+// TestRemoveContainerNotFoundClass confirms the Docker client's 404 remove
+// error satisfies the NotFound classifier used by sweep and Runner.Run.
+func TestRemoveContainerNotFoundClass(t *testing.T) {
+	cli := newTestDockerClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"No such container: ctr-gone"}`))
+	}))
+
+	err := dockerContainers{cli: cli}.RemoveContainer(context.Background(), "ctr-gone")
+	if err == nil {
+		t.Fatal("RemoveContainer() succeeded for a 404")
+	}
+	if !isDockerNotFound(err) {
+		t.Fatalf("RemoveContainer() error = %v, want the Docker NotFound class", err)
 	}
 }
 

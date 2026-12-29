@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
 )
 
@@ -50,6 +51,10 @@ func sweep(ctx context.Context, containers containerLister, keep func(ContainerR
 			continue
 		}
 		if err := containers.RemoveContainer(ctx, ref.ID); err != nil {
+			if isDockerNotFound(err) {
+				// Another sweeper or Runner.Run's deferred removal won the race.
+				continue
+			}
 			return fmt.Errorf("remove container %s: %w", ref.ID, err)
 		}
 	}
@@ -58,6 +63,11 @@ func sweep(ctx context.Context, containers containerLister, keep func(ContainerR
 
 type dockerContainers struct {
 	cli *client.Client
+}
+
+// isDockerNotFound reports whether err is the Docker API's NotFound class.
+func isDockerNotFound(err error) bool {
+	return errdefs.IsNotFound(err)
 }
 
 func (d dockerContainers) ListContainers(ctx context.Context) ([]ContainerRef, error) {

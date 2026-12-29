@@ -29,7 +29,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, codeUnauthorized, "missing bearer token")
 			return
 		}
-		rawKey := strings.TrimSpace(strings.TrimPrefix(header, prefix))
+		rawKey := strings.TrimPrefix(header, prefix)
 		if rawKey == "" {
 			writeError(w, http.StatusUnauthorized, codeUnauthorized, "missing bearer token")
 			return

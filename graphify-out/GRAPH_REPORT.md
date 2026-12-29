@@ -1,17 +1,17 @@
 # Graph Report - sandbox-runner  (2026-12-30)
 
 ## Corpus Check
-- 130 files · ~112,346 words
+- 131 files · ~113,310 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 9 file(s) not represented in the graph (top: .example 4, (none) 3, .service 2)
 
 ## Summary
-- 870 nodes · 2631 edges · 64 communities (42 shown, 22 thin omitted)
-- Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 248 edges (avg confidence: 0.84)
+- 876 nodes · 2715 edges · 59 communities (40 shown, 19 thin omitted)
+- Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 256 edges (avg confidence: 0.84)
 - Token cost: 192,254 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `6b6cd586`
+- Built from commit: `db07c8f1`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -31,11 +31,10 @@
 - API Request Decoding
 - Docker Isolation Config Tests
 - Container Reap & Sweep
-- Worker
+- context.Context
 - M2 Isolation & Review Docs
-- io.Reader
-- context.CancelFunc
-- Project Documentation Set
+- .execute
+- New
 - Log Presigner & Sink
 - captureLog
 - Log Storage Contract
@@ -58,7 +57,6 @@
 - Tenancy & Auth Security
 - API Contract & Errors
 - Idempotency & Payload Hash
-- Helper Script x.sh
 - M1-T1 Bootstrap Verification
 - M1-T2 Store Verification
 - M1-T4 API Core Verification
@@ -74,14 +72,13 @@
 - write_files
 - write_files
 - deploy.sh
-- .ClaimJobs
 
 ## God Nodes (most connected - your core abstractions)
-1. `NewDB()` - 45 edges
+1. `NewDB()` - 47 edges
 2. `Store` - 29 edges
 3. `Server` - 25 edges
-4. `SeedJobs()` - 24 edges
-5. `SeedTenant()` - 24 edges
+4. `SeedTenant()` - 25 edges
+5. `SeedJobs()` - 24 edges
 6. `newFixture()` - 23 edges
 7. `Worker` - 19 edges
 8. `newTestWorker()` - 18 edges
@@ -101,26 +98,26 @@
   .claude/skills/speckit-analyze/SKILL.md → .specify/memory/constitution.md
 
 ## Import Cycles
+- 2-file cycle: `internal/store/bench_test.go -> internal/store/lease_test.go -> internal/store/bench_test.go`
+- 2-file cycle: `internal/store/bench_test.go -> internal/store/jobs_test.go -> internal/store/bench_test.go`
+- 2-file cycle: `internal/store/bench_test.go -> internal/store/tenants_test.go -> internal/store/bench_test.go`
+- 2-file cycle: `internal/store/bench_test.go -> internal/testutil/db.go -> internal/store/bench_test.go`
 - 2-file cycle: `internal/store/jobs_test.go -> internal/store/lease_test.go -> internal/store/jobs_test.go`
 - 2-file cycle: `internal/store/jobs_test.go -> internal/store/tenants_test.go -> internal/store/jobs_test.go`
 - 2-file cycle: `internal/store/jobs_test.go -> internal/testutil/db.go -> internal/store/jobs_test.go`
+- 2-file cycle: `internal/store/lease_test.go -> internal/store/store_test.go -> internal/store/lease_test.go`
 - 2-file cycle: `internal/store/lease_test.go -> internal/store/tenants_test.go -> internal/store/lease_test.go`
 - 2-file cycle: `internal/store/lease_test.go -> internal/testutil/db.go -> internal/store/lease_test.go`
 - 2-file cycle: `internal/store/main_test.go -> internal/testutil/db.go -> internal/store/main_test.go`
 - 2-file cycle: `internal/store/tenants_test.go -> internal/testutil/db.go -> internal/store/tenants_test.go`
-- 3-file cycle: `internal/store/jobs_test.go -> internal/store/lease_test.go -> internal/testutil/db.go -> internal/store/jobs_test.go`
-- 3-file cycle: `internal/store/jobs_test.go -> internal/store/main_test.go -> internal/testutil/db.go -> internal/store/jobs_test.go`
-- 3-file cycle: `internal/store/jobs_test.go -> internal/store/tenants_test.go -> internal/testutil/db.go -> internal/store/jobs_test.go`
+- 3-file cycle: `internal/store/bench_test.go -> internal/testutil/db.go -> internal/store/lease_test.go -> internal/store/bench_test.go`
 - 3-file cycle: `internal/store/jobs_test.go -> internal/testutil/db.go -> internal/store/lease_test.go -> internal/store/jobs_test.go`
 - 3-file cycle: `internal/store/lease_test.go -> internal/store/main_test.go -> internal/testutil/db.go -> internal/store/lease_test.go`
 - 3-file cycle: `internal/store/lease_test.go -> internal/store/tenants_test.go -> internal/testutil/db.go -> internal/store/lease_test.go`
-- 3-file cycle: `internal/store/jobs_test.go -> internal/testutil/db.go -> internal/store/tenants_test.go -> internal/store/jobs_test.go`
-- 3-file cycle: `internal/store/lease_test.go -> internal/testutil/db.go -> internal/store/tenants_test.go -> internal/store/lease_test.go`
-- 3-file cycle: `internal/store/main_test.go -> internal/testutil/db.go -> internal/store/tenants_test.go -> internal/store/main_test.go`
-- 3-file cycle: `internal/store/jobs_test.go -> internal/store/tenants_test.go -> internal/store/lease_test.go -> internal/store/jobs_test.go`
-- 3-file cycle: `internal/store/jobs_test.go -> internal/store/lease_test.go -> internal/store/tenants_test.go -> internal/store/jobs_test.go`
-- 4-file cycle: `internal/store/jobs_test.go -> internal/store/lease_test.go -> internal/store/main_test.go -> internal/testutil/db.go -> internal/store/jobs_test.go`
-- 4-file cycle: `internal/store/jobs_test.go -> internal/store/lease_test.go -> internal/store/tenants_test.go -> internal/testutil/db.go -> internal/store/jobs_test.go`
+- 3-file cycle: `internal/store/bench_test.go -> internal/store/lease_test.go -> internal/testutil/db.go -> internal/store/bench_test.go`
+- 3-file cycle: `internal/store/bench_test.go -> internal/store/jobs_test.go -> internal/testutil/db.go -> internal/store/bench_test.go`
+- 3-file cycle: `internal/store/bench_test.go -> internal/store/main_test.go -> internal/testutil/db.go -> internal/store/bench_test.go`
+- 3-file cycle: `internal/store/bench_test.go -> internal/store/tenants_test.go -> internal/testutil/db.go -> internal/store/bench_test.go`
 
 ## Hyperedges (group relationships)
 - **M2 production-paranoia review checklist items** — docs_reviews_m2_production_paranoia_review, docs_reviews_m2_production_paranoia_guarded_completion, docs_reviews_m2_production_paranoia_docker_call_deadline, docs_reviews_m2_production_paranoia_reaping_split, docs_reviews_m2_production_paranoia_heartbeat_outlives_upload, docs_reviews_m2_production_paranoia_log_budget_includes_marker, docs_reviews_m2_production_paranoia_malformed_uuid_404, docs_reviews_m2_production_paranoia_bounded_metric_labels, docs_reviews_m2_production_paranoia_pre_pulled_images [EXTRACTED 1.00]
@@ -130,27 +127,27 @@
 - **Milestone 1-2 verification gates and failure proofs** — docs_verification_m0_lifecycle_proof, docs_verification_m1_t6, docs_verification_m2_t4, docs_verification_m2_t5, docs_verification_m2_t6, docs_plan_m1_api_queue, docs_plan_m2_sandbox_proofs [INFERRED 0.85]
 - **Requirements Quality Checklist and Field Citation Controls** — claude_skills_speckit_checklist_skill_unit_tests_for_requirements, claude_skills_speckit_checklist_skill_reviewer_owned_checklist_lifecycle, claude_skills_speckit_implement_skill_checklist_gate, claude_skills_speckit_clarify_skill_requirements_checklist_revalidation, claude_skills_speckit_specify_skill_spec_quality_checklist [INFERRED 0.85]
 
-## Communities (64 total, 22 thin omitted)
+## Communities (59 total, 19 thin omitted)
 
 ### Community 0 - "Entrypoints & Build Tooling"
-Cohesion: 0.12
-Nodes (7): tenantContextKey, prefixAllowed(), repoWithoutTag(), validateImage(), validRepo(), deref(), TestResultPrecedence()
+Cohesion: 0.14
+Nodes (3): tenantContextKey, deref(), TestResultPrecedence()
 
 ### Community 1 - "API Server & Handlers"
-Cohesion: 0.08
-Nodes (25): apiMetrics, errorBody, JobResponse, Server, tenantFrom(), errorEnvelope, fieldDetail, writeError() (+17 more)
+Cohesion: 0.09
+Nodes (23): apiMetrics, errorBody, JobResponse, Server, tenantFrom(), errorEnvelope, fieldDetail, writeError() (+15 more)
 
 ### Community 2 - "worker_test.go"
-Cohesion: 0.09
-Nodes (65): newParams(), TestGetJob(), TestGetJobByID(), TestQueuedStartedAtConstraint(), TestSubmitJob(), TestSubmitJobConcurrentIdempotency(), submitAndClaim(), TestClaimConcurrent() (+57 more)
+Cohesion: 0.12
+Nodes (51): BenchmarkClaimJobs(), verifyDrained(), TestQueuedStartedAtConstraint(), TestClaimConcurrent(), admin(), dsn(), ExecAdmin(), NewDB() (+43 more)
 
 ### Community 3 - "docker_context_test.go"
-Cohesion: 0.07
-Nodes (41): dockerEvent, eventCollector, lockedBuffer, testBinaries, NewClient(), newDeadlineRecorder(), newTestDockerClient(), TestRunImageInspectHasDeadline() (+33 more)
+Cohesion: 0.06
+Nodes (43): dockerEvent, eventCollector, lockedBuffer, testBinaries, NewClient(), newDeadlineRecorder(), newTestDockerClient(), TestRunImageInspectHasDeadline() (+35 more)
 
 ### Community 4 - "HTTP Test Harness"
-Cohesion: 0.08
-Nodes (62): fixture, LogPresigner, metricSample, Option, testEnvelope, assertJobResponse(), decodeError(), errorEnvelope (+54 more)
+Cohesion: 0.07
+Nodes (76): fixture, LogPresigner, metricSample, Option, testEnvelope, assertJobResponse(), decodeError(), errorEnvelope (+68 more)
 
 ### Community 5 - "Docker Compose Topology"
 Cohesion: 0.06
@@ -169,52 +166,48 @@ Cohesion: 0.05
 Nodes (37): args, inputs, integration, spec, speckit_review_plan_verdict, speckit_review_spec_verdict, default, prompt (+29 more)
 
 ### Community 9 - "Config & Worker Entry"
-Cohesion: 0.10
-Nodes (33): main(), run(), main(), run(), main(), run(), Config, S3Config (+25 more)
+Cohesion: 0.14
+Nodes (24): main(), run(), Config, S3Config, WorkerConfig, DatabaseURL(), getbool(), getduration() (+16 more)
 
 ### Community 10 - "Markdown Section Script"
 Cohesion: 0.13
 Nodes (8): _anchor(), _link_labels(), _main(), replace_section(), SectionCandidate, SectionDiagnostic, SectionReplacementError, validate_section_selector()
 
 ### Community 11 - "Job"
-Cohesion: 0.20
-Nodes (10): TestValidUUID(), ValidUUID(), scanJob(), scanJobWith(), validateCompletion(), Completion, Job, ReclaimResult (+2 more)
+Cohesion: 0.31
+Nodes (6): TestValidUUID(), ValidUUID(), scanJob(), scanJobWith(), scanClaimed(), Job
 
 ### Community 12 - "API Request Decoding"
-Cohesion: 0.17
-Nodes (14): canonicalSpec, optionalInt, submitRequest, argvBytes(), argvHasNUL(), decodeArgv(), decodeEnv(), decodeJSONString() (+6 more)
+Cohesion: 0.13
+Nodes (18): canonicalSpec, optionalInt, submitRequest, argvBytes(), argvHasNUL(), decodeArgv(), decodeEnv(), decodeJSONString() (+10 more)
 
 ### Community 13 - "Docker Isolation Config Tests"
-Cohesion: 0.23
-Nodes (9): TestConfigIsolation(), TestConfigIsPure(), testSpec(), config(), deadlineWaitStarted(), completionFor(), Result, Spec (+1 more)
+Cohesion: 0.13
+Nodes (15): isDockerNotFound(), TestRemoveContainerNotFoundClass(), drainWait(), TestConfigIsolation(), TestConfigIsPure(), TestDrainWaitReleasesBlockedResultSend(), testSpec(), config() (+7 more)
 
 ### Community 14 - "Container Reap & Sweep"
-Cohesion: 0.19
-Nodes (12): sweep(), TestDockerListContainersMalformedAttemptLabel(), TestSweepKeep(), TestSweepKeepErrorStopsSweep(), dockerCallContext(), RequireRuntime(), containerLister, ContainerRef (+4 more)
+Cohesion: 0.17
+Nodes (10): sweep(), TestDockerListContainersMalformedAttemptLabel(), TestSweepKeep(), TestSweepKeepErrorStopsSweep(), TestSweepToleratesNotFoundOnRemove(), dockerCallContext(), containerLister, ContainerRef (+2 more)
 
-### Community 15 - "Worker"
-Cohesion: 0.35
-Nodes (3): specFor(), ClaimedJob, Worker
+### Community 15 - "context.Context"
+Cohesion: 0.23
+Nodes (6): cleanupContext(), TestCleanupContextSurvivesCancelledParent(), drainQueue(), ReclaimResult, Store, Worker
 
 ### Community 16 - "M2 Isolation & Review Docs"
-Cohesion: 0.20
-Nodes (10): Docker job isolation flags, Milestone 2 — Docker sandbox + failure-injection proofs (local), Isolation contract summary and residual kernel risk, Reaping split by outcome (claim-path, reclaim-exhausted, startup/periodic sweep), M2 Production-Paranoia Review, Sandbox isolation contract (network none, read-only rootfs, cap-drop ALL, ...), EXPLAIN evidence for claim and reclaim queries, M2-T1 verification (sandbox runner: spec, lifecycle, logs, sweep) (+2 more)
+Cohesion: 0.14
+Nodes (18): Docker job isolation flags, sandbox-runner AGENTS.md project guide, sandbox-runner CLAUDE.md project guide, Implementation Plan — sandbox-runner, Milestone 2 — Docker sandbox + failure-injection proofs (local), Isolation contract summary and residual kernel risk, Project Context, Architecture, and Work Status, Reaping split by outcome (claim-path, reclaim-exhausted, startup/periodic sweep) (+10 more)
 
-### Community 17 - "io.Reader"
-Cohesion: 0.19
-Nodes (7): demux(), frame(), TestDemux(), TestDemuxTruncatedFrame(), oneByteReader, Config, LogSink
+### Community 17 - ".execute"
+Cohesion: 0.39
+Nodes (5): validateCompletion(), completionFor(), specFor(), ClaimedJob, Completion
 
-### Community 18 - "context.CancelFunc"
-Cohesion: 0.40
-Nodes (3): cleanupContext(), TestCleanupContextSurvivesCancelledParent(), deadlineHandle
-
-### Community 19 - "Project Documentation Set"
-Cohesion: 0.43
-Nodes (8): sandbox-runner AGENTS.md project guide, sandbox-runner CLAUDE.md project guide, Implementation Plan — sandbox-runner, Project Context, Architecture, and Work Status, sandbox-runner v1 Specification, Verification log, Metrics — Engineered Solutions Delivered (metrices.md), Metrics — Engineered Solutions Delivered (metrics.md)
+### Community 18 - "New"
+Cohesion: 0.08
+Nodes (20): New(), parseEndpoint(), TestNewRejectsInvalidConfig(), demux(), frame(), TestDemux(), TestDemuxTruncatedFrame(), captureLog() (+12 more)
 
 ### Community 21 - "captureLog"
-Cohesion: 0.29
-Nodes (7): captureLog(), newLogCapture(), TestLogCap(), TestLogCapture(), TestLogCaptureSplitWrites(), logCapture, LogResult
+Cohesion: 0.19
+Nodes (11): main(), run(), main(), run(), limitersFromEnv(), nonNegativeIntEnv(), Open(), TestOpenParseErrorDoesNotLeakPassword() (+3 more)
 
 ### Community 22 - "Log Storage Contract"
 Cohesion: 0.29
@@ -293,32 +286,28 @@ Cohesion: 0.22
 Nodes (8): package_update, packages, runcmd, write_files, content, owner, path, permissions
 
 ### Community 60 - "deploy.sh"
-Cohesion: 0.44
-Nodes (8): deploy_file(), harden_env(), install_unit(), preflight_runsc(), remote(), deploy.sh script, sha_for(), tf_run()
-
-### Community 62 - ".ClaimJobs"
-Cohesion: 0.33
-Nodes (4): BenchmarkClaimJobs(), drainQueue(), verifyDrained(), scanClaimed()
+Cohesion: 0.47
+Nodes (7): deploy_file(), harden_env(), install_unit(), remote(), deploy.sh script, sha_for(), tf_run()
 
 ## Knowledge Gaps
 - **62 isolated node(s):** `sandbox-runner`, `Docker job isolation flags`, `Isolation contract summary and residual kernel risk`, `Reaping split by outcome (claim-path, reclaim-exhausted, startup/periodic sweep)`, `EXPLAIN evidence for claim and reclaim queries` (+57 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 206 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **22 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 203 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **19 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Server` connect `API Server & Handlers` to `Entrypoints & Build Tooling`, `docker_context_test.go`, `HTTP Test Harness`, `Job`, `Log Presigner & Sink`?**
+- **Why does `Server` connect `API Server & Handlers` to `Entrypoints & Build Tooling`, `docker_context_test.go`, `HTTP Test Harness`, `context.Context`, `Log Presigner & Sink`, `captureLog`?**
   _High betweenness centrality (0.018) - this node is a cross-community bridge._
 - **What connects `sandbox-runner`, `Docker job isolation flags`, `Isolation contract summary and residual kernel risk` to the rest of the system?**
   _62 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Entrypoints & Build Tooling` be split into smaller, more focused modules?**
-  _Cohesion score 0.12350094677046076 - nodes in this community are weakly interconnected._
-- **Why does `Store` connect `Job` to `Entrypoints & Build Tooling`, `API Server & Handlers`, `worker_test.go`, `docker_context_test.go`, `HTTP Test Harness`, `Config & Worker Entry`, `Worker`, `Log Presigner & Sink`, `.ClaimJobs`?**
+  _Cohesion score 0.13771929824561405 - nodes in this community are weakly interconnected._
+- **Why does `Store` connect `context.Context` to `Entrypoints & Build Tooling`, `API Server & Handlers`, `worker_test.go`, `docker_context_test.go`, `HTTP Test Harness`, `Job`, `.execute`, `captureLog`?**
   _High betweenness centrality (0.015) - this node is a cross-community bridge._
 - **Should `API Server & Handlers` be split into smaller, more focused modules?**
-  _Cohesion score 0.08348457350272233 - nodes in this community are weakly interconnected._
-- **Why does `Worker` connect `Worker` to `Entrypoints & Build Tooling`, `API Server & Handlers`, `worker_test.go`, `HTTP Test Harness`, `Job`, `Container Reap & Sweep`, `io.Reader`?**
+  _Cohesion score 0.08646616541353383 - nodes in this community are weakly interconnected._
+- **Why does `Worker` connect `context.Context` to `Entrypoints & Build Tooling`, `API Server & Handlers`, `worker_test.go`, `.execute`, `captureLog`?**
   _High betweenness centrality (0.010) - this node is a cross-community bridge._
 - **Should `worker_test.go` be split into smaller, more focused modules?**
-  _Cohesion score 0.08891108891108891 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.11898466419883659 - nodes in this community are weakly interconnected._
