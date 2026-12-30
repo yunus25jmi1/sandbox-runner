@@ -26,7 +26,7 @@ PostgreSQL on ARM-1.
 | M1 — API + PostgreSQL lease queue (local) | store, API, rate limit, metrics, seed | **done** — M1-T1…M1-T6 committed; gate green; post-gate audit fixes committed (`5f04514`) |
 | M2 — Docker sandbox + failure proofs (local) | sandbox runner, worker loop, object storage, SIGKILL/OOM proofs, review | **done** — M2-T1…M2-T6 committed; M2-T6 gate green; review in [`docs/reviews/m2-production-paranoia.md`](reviews/m2-production-paranoia.md) (21 `pass`, 1 `fixed in 973a412`, 1 `accepted risk` deferred to M3-T4, 0 open `fail`) |
 | M3 — OCI Terraform + benchmark | network, compute, LB/TLS, deploy, failover, k6, gVisor `runsc` | **in progress** — M3-T0 decisions settled and M3-T1…M3-T5 validated locally (no credentials, no apply); the self-hosted two-node cluster ran failover, `runsc` evidence, the 1,000-iteration k6 benchmark (154/1000 at 8 rps, 0.63 jobs/s) and the `WORKER_CONCURRENCY` 1/2/4/8 sweep (knee 4/node, ~0.68 jobs/s); OCI ARM apply/run remains unrun |
-| M4 — Architecture doc + optional eval client | `docs/architecture.md`, `cmd/eval` | **pending** — M4-T0 (claim-throughput measurement) defined before M4-T1 |
+| M4 — Architecture doc + optional eval client | `docs/architecture.md`, `cmd/eval` | **done** — M4-T0 `BenchmarkClaimJobs` recorded in `docs/verification.md` (~5,399 claims/s single worker, ~17,618 claims/s 8 workers); M4-T1 [`docs/architecture.md`](architecture.md); M4-T2 `internal/wiro` + `cmd/eval` |
 
 **Guiding constraints**
 
