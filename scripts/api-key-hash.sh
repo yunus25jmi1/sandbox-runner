@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Print the SHA-256 hex hash of an operator-supplied API key without echoing
-# the key. The hash matches what scripts/seed.sh expects and the api_key_hash
-# terraform variable.
+# the key. The hash matches what scripts/seed.sh expects.
 #
 # Supply the key one of three ways:
 #   read -rsp 'API_KEY: ' API_KEY; echo; export API_KEY; scripts/api-key-hash.sh

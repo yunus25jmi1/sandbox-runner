@@ -34,7 +34,6 @@ locals {
 
   cloud_init_vars = {
     db_password              = var.db_password
-    api_key_hash             = var.api_key_hash
     s3_access_key            = var.s3_access_key
     s3_secret_key            = var.s3_secret_key
     object_storage_namespace = data.oci_objectstorage_namespace.this.namespace

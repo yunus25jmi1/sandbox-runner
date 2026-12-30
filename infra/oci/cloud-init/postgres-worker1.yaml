@@ -32,11 +32,6 @@ write_files:
       WORKER_POLL_INTERVAL=1s
       LOG_UPLOAD_TIMEOUT=10s
 
-  - path: /etc/sandbox/api_key_hash
-    owner: root:root
-    permissions: "0600"
-    content: "${api_key_hash}"
-
   - path: /usr/local/bin/sandbox-fetch
     owner: root:root
     permissions: "0755"

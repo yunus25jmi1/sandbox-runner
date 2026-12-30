@@ -78,12 +78,6 @@ variable "db_password" {
   }
 }
 
-variable "api_key_hash" {
-  description = "SHA-256 hex hash of the operator API key, seeded on ARM-1."
-  type        = string
-  sensitive   = true
-}
-
 variable "s3_access_key" {
   description = "Object Storage S3-compatible access key (customer secret key ID)."
   type        = string
@@ -97,7 +91,11 @@ variable "s3_secret_key" {
 }
 
 variable "artifact_par_expires" {
-  description = "RFC3339 expiry for the release-artifact object PARs. Fixed so plans show zero drift; must stay in the future before deploy."
+  description = "RFC3339 UTC expiry for the release-artifact object PARs. Required: set it to a few hours or days after each deploy; re-applying with a new value regenerates the PARs."
   type        = string
-  default     = "2027-12-31T23:59:59Z"
+
+  validation {
+    condition     = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", var.artifact_par_expires))
+    error_message = "artifact_par_expires must be an RFC3339 UTC timestamp, for example 2027-01-02T00:00:00Z."
+  }
 }
