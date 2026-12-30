@@ -1735,3 +1735,76 @@ macOS, so apt, systemd, `runsc install`, and the docker group changes were not
 executed live. They mirror the cloud-init `sandbox-setup-runsc` block in
 `infra/oci/cloud-init/worker2.yaml`; run the script on each laptop and check the
 printed runtime and docker version before starting workers.
+
+## M3-T6 — local two-node failover on laptops
+
+Date: 2026-12-30. A local two-node substitute for the M3-T6 cross-VM ARM proof.
+No repository files changed for this run; binaries were built from `main` at
+`ee764de` (`go build` for linux/amd64: `api`, `worker`, `migrate`). The cloud
+M3-T6 items — Terraform apply, seeding ARM-1, cross-VM failover on ARM, and the
+1,000-iteration k6 benchmark — remain unrun because this environment has no OCI
+credentials. Everything below is what was observed on the two laptops, not the
+M3-T6 production measurements.
+
+### Environment (verified live)
+
+- node-1: Ubuntu 24.04 x86_64, 6 GB RAM, Docker 29.1.3, gVisor `runsc`
+  release-20260817.0. Postgres 17 container (`postgres:17-alpine`, database/user/
+  password `sandbox`), API on `:8080`, worker `WORKER_ID=node1-worker`.
+- node-2: Debian x86_64, 1 GB RAM, Docker 20.10.24, gVisor `runsc`
+  release-20260817.0, worker `WORKER_ID=node2-worker`, `DATABASE_URL` pointing at
+  node-1's Postgres over the LAN (`192.168.1.16:5432`).
+- Both nodes: migrations `001_init`, `002_queued_not_started`, `003_next_run_at`
+  applied; dev tenant seeded from `db/seed_dev.sql`. Both workers ran the regular
+  (non-integration) worker build, so job containers use the `runsc` runtime.
+
+### Cross-host failover (node-1 worker SIGKILL → node-2 completes attempt 2)
+
+Submitted job `f4bd6970-bd55-44ca-98af-fc25eab54f0e` with image
+`alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc`,
+argv `["sh","-c","sleep 15"]`, `timeout_seconds=60`, `max_attempts=2`.
+
+Observed:
+
+- After submit the row was `status=running`, `attempts=1`, `worker_id=node1-worker`,
+  `lease_expires_at=2026-12-30T08:41:24.032911Z` (attempt 1 claimed on node-1).
+- The node-2 worker was started, then the node-1 worker was `SIGKILL`ed
+  (`pkill -9`).
+- The node-2 worker logged `expired lease requeued` at `08:41:31.75Z`, started
+  attempt 2 at `08:41:34.076253Z`, and finished it at `08:41:56.10498Z`.
+- Final DB row: `status=succeeded`, `attempts=2`, `worker_id=node2-worker`,
+  `exit_code=0`, `failure_reason` null.
+- Immediately afterward node-2 held zero sandbox containers; node-1 still held the
+  orphaned attempt-1 container (`Exited (0)`, label
+  `sandbox.job_id=f4bd6970-bd55-44ca-98af-fc25eab54f0e`). Restarting the node-1
+  worker removed it through the startup sweep, leaving zero containers on both
+  nodes.
+
+Difference from the M3-T6 pass criteria: the local run has no load balancer, so LB
+health was not measured, and the failover direction is reversed (attempt 1 on
+node-1, attempt 2 on node-2) compared with the planned ARM-2 → ARM-1 sequence.
+The `attempts=2`, `succeeded`, `exit_code=0`, different `worker_id`, orphan-then-swept
+container behavior and lease reclaim all matched.
+
+### gVisor (`runsc`) evidence
+
+Job `d5a2fcaa-d4c8-44d9-a6cd-27bad55edf2a` ran in container `9f722e9f8881` on
+node-2. `docker inspect` on that container reported:
+
+- runtime `runsc`
+- `NetworkMode=none`
+- rootfs read-only
+- user `65534:65534`
+- `CapDrop=["ALL"]`
+- `SecurityOpt=["no-new-privileges:true"]`
+
+### OOM under gVisor
+
+Job `d598fd7a-5139-43d9-927f-69c90351550e` (an `awk` memory hog, `memory_mb=64`,
+`max_attempts=1`) failed with `attempts=1`, `worker_id=node1-worker`,
+`failure_reason=oom_killed`, `exit_code` null. gVisor surfaces `OOMKilled` as
+expected, so the M2-T5 OOM proof holds under `runsc` on this local run.
+
+Not exercised / still open: Terraform apply on OCI, seed on ARM-1, cross-VM
+failover on the ARM workers, rendered user-data placeholder check, and the
+1,000-iteration k6 benchmark on the ARM workers.
