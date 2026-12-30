@@ -2,8 +2,8 @@
 
 This file records the numerical results and the engineering changes delivered in this
 repository from the Milestone 1 audit follow-up onward. All figures are measured from the
-working tree and verification commands; no latency or throughput benchmark has been run
-for this entry.
+working tree and verification commands; benchmark and sweep numbers are taken verbatim
+from the runs recorded in [`docs/verification.md`](docs/verification.md).
 
 ## Entry 1 — 2026-12-17: Milestone 1 audit gap fixes
 
@@ -258,3 +258,95 @@ go test -race -count=1 ./...
 go build ./... && test -z "$(gofmt -l .)" && go vet ./...
   exit 0
 ```
+
+## Entry 5 — 2026-12-30: Self-hosted 2-node k6 benchmark (1,000 iterations / 8 rps, PR #20)
+
+Source: `docs/verification.md`, section "M3-T6/M3-T7 — self-hosted 2-node cluster".
+
+### Summary
+
+| Metric | Result |
+|---|---:|
+| Iterations completed | 154 / 1000 (0.630652/s) |
+| Iterations threshold | `count==1000` **FAILED** (k6 exit 99) |
+| Dropped iterations | 847 (3.468588/s) |
+| HTTP requests | 131,938 (540.305264/s) |
+| `http_req_failed` | 0 / 131,938 = 0.00% |
+| Checks | 132,045 / 132,149 = 99.92% |
+| POST `/v1/jobs` (`post_jobs_duration`) | p50 239.36 ms, p99 648.25 ms |
+| GET `/v1/jobs/{id}` (`get_job_duration`) | p50 8.3 ms, p99 66.81 ms |
+| `queue_to_marked_running` | p50 45.69 s, p99 1m45s |
+| Completed throughput | 0.63 jobs/s |
+| DB outcome in query window | 155 rows: 144 `succeeded`, 7 `failed/timed_out`, 4 `failed/sandbox_error` |
+| Claim split | `node2-worker` 97, `node1-worker` 58 |
+| Worker concurrency | `WORKER_CONCURRENCY=4` on both nodes |
+| Host shape | 2 cores per node; no `/dev/kvm`, gVisor `runsc` in systrap mode |
+
+### Results
+
+| Metric | Observed |
+|---|---:|
+| `iterations` | 154 (0.630652/s) |
+| `dropped_iterations` | 847 (3.468588/s) |
+| `http_reqs` | 131,938 (540.305264/s) |
+| `http_req_failed` | 0.00% (0 out of 131,938, PASSED) |
+| `checks` | 99.92% (132,045 out of 132,149, FAILED) |
+| `post_jobs_duration` | p(50)=239.36ms p(90)=423.65ms p(95)=474.29ms p(99)=648.25ms |
+| `get_job_duration` | p(50)=8.3ms p(99)=66.81ms |
+| `queue_to_marked_running` | p(50)=45.69s p(90)=1m33s p(95)=1m41s p(99)=1m45s max=1m46s |
+
+The DB query window (12:54:42–13:04:46Z) held 155 rows — 144 `succeeded`, 7
+`failed/timed_out`, 4 `failed/sandbox_error`; claim split `node1-worker` 58,
+`node2-worker` 97. k6 executed 154 iterations, so the window includes one boundary job
+from nearby cluster activity.
+
+### Verification snapshot
+
+```text
+iterations.....................: 154    0.630652/s      (threshold count==1000 FAILED)
+dropped_iterations.............: 847    3.468588/s
+http_reqs......................: 131938 540.305264/s
+http_req_failed................: 0.00%  0 out of 131938    (PASSED)
+checks.........................: 99.92% 132045 out of 132149 (FAILED)
+post_jobs_duration.............: p(50)=239.36ms p(99)=648.25ms
+get_job_duration...............: p(50)=8.3ms     p(99)=66.81ms
+queue_to_marked_running........: p(50)=45.69s    p(99)=1m45s max=1m46s
+```
+
+## Entry 6 — 2026-12-30: WORKER_CONCURRENCY 1/2/4/8 sweep (PR #23)
+
+Source: `docs/verification.md`, section "Worker concurrency sweep — WORKER_CONCURRENCY
+1/2/4/8 with per-stage timings".
+
+### Instrumentation added
+
+| Area | Engineering change | Numerical outcome |
+|---|---|---|
+| Sandbox stages | `sandbox.Result.Stages` (`map[string]time.Duration`) with `image_inspect`, `create`, `attach`, `start`, `wait`, `stop`, `inspect`, `drain`, `stdin`, `remove` laps in `internal/sandbox/runner.go` | 10 runner laps per `Runner.Run` |
+| Worker histogram | `sandbox_job_stage_duration_seconds{stage}` for the runner laps plus `claim_sweep`, `mark_running`, `sandbox_run`, `log_upload`, `complete` (documented in `docs/spec.md` §11) | 1 histogram; all 10 runner laps + 5 worker-side stages |
+| Attempt log line | `msg="job stages"` with `job_id`, `attempt`, `worker_id`, `status`, `stage_ms` | 1 line per attempt; no tenant, payload, env value, or secret |
+
+### Results
+
+`queue→running` is `started_at − created_at`; `sandbox_run` is the wall time of one
+`Runner.Run` per job. Values are milliseconds over 40 jobs unless noted.
+
+| WORKER_CONCURRENCY (node / cluster slots) | jobs/s r1 | r2 | pooled | queue→running p50 | p99 | sandbox_run p50 | p99 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 / 2 | 0.445 | 0.442 | 0.444 | 18965 | 39508 | 3393 | 5669 |
+| 2 / 4 | 0.610 | 0.604 | 0.607 | 14080 | 27375 | 5607 | 7671 |
+| 4 / 8 | 0.664 | 0.697 | 0.680 | 9083 | 20558 | 10200 | 13330 |
+| 8 / 16 | 0.642 | 0.665 | 0.653 | 786 | 21121 | 18516 | 26223 |
+
+### Conclusion
+
+The bottleneck is container lifecycle work under gVisor systrap on 2 saturated vCPUs per
+node: `mark_running`, `complete`, `claim_sweep`, `attach` and the HTTP side stay in the
+single-digit to low-tens of milliseconds, while `create` + `start` + `wait` dominate
+`sandbox_run` (3.4 s at c=1, 18.5 s at c=8). Throughput rises 0.44 → 0.61 → 0.68 → 0.65
+jobs/s, so the knee is 4 per node (8 slots cluster-wide) at ~0.68 jobs/s pooled, matching
+the 0.63 jobs/s saturated k6 run (Entry 5). Recommendation: keep
+`WORKER_CONCURRENCY=4` per node; higher buys no throughput on this hardware.
+
+Not measured in the sweep: S3 log-upload latency (S3 disabled on the nodes), KVM-backed
+gVisor (hosts have no `/dev/kvm`), and per-node shares in the stage tables.

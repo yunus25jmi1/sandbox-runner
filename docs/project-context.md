@@ -25,7 +25,7 @@ PostgreSQL on ARM-1.
 | --- | --- | --- |
 | M1 — API + PostgreSQL lease queue (local) | store, API, rate limit, metrics, seed | **done** — M1-T1…M1-T6 committed; gate green; post-gate audit fixes committed (`5f04514`) |
 | M2 — Docker sandbox + failure proofs (local) | sandbox runner, worker loop, object storage, SIGKILL/OOM proofs, review | **done** — M2-T1…M2-T6 committed; M2-T6 gate green; review in [`docs/reviews/m2-production-paranoia.md`](reviews/m2-production-paranoia.md) (21 `pass`, 1 `fixed in 973a412`, 1 `accepted risk` deferred to M3-T4, 0 open `fail`) |
-| M3 — OCI Terraform + benchmark | network, compute, LB/TLS, deploy, failover, k6, gVisor `runsc` | **in progress** — M3-T0 decisions settled and M3-T1…M3-T5 validated locally (no credentials, no apply); M3-T5b (gVisor runtime) and M3-T6/T7 pending |
+| M3 — OCI Terraform + benchmark | network, compute, LB/TLS, deploy, failover, k6, gVisor `runsc` | **in progress** — M3-T0 decisions settled and M3-T1…M3-T5 validated locally (no credentials, no apply); the self-hosted two-node cluster ran failover, `runsc` evidence, the 1,000-iteration k6 benchmark (154/1000 at 8 rps, 0.63 jobs/s) and the `WORKER_CONCURRENCY` 1/2/4/8 sweep (knee 4/node, ~0.68 jobs/s); OCI ARM apply/run remains unrun |
 | M4 — Architecture doc + optional eval client | `docs/architecture.md`, `cmd/eval` | **pending** — M4-T0 (claim-throughput measurement) defined before M4-T1 |
 
 **Guiding constraints**
@@ -104,8 +104,9 @@ unchanged; production M3 targets OCI Object Storage.
 ```
 
 Boot volumes: 47 GB per VM, **141 GB total**, under the 200 GB Always Free cap. Worker
-concurrency defaults to `1`; it is raised only in M3-T6 if the benchmark needs it, with
-before/after numbers recorded.
+concurrency defaults to `1`; the recorded sweep on the self-hosted two-node cluster puts
+the knee at `WORKER_CONCURRENCY=4` per node (~0.68 jobs/s pooled on 2-core non-KVM
+hosts) and recommends keeping 4 (`docs/verification.md`).
 
 ### 2.3 Components and repository layout
 
@@ -464,7 +465,7 @@ the repository) unless a row says otherwise.
 | --- | --- | --- |
 | **Sweep model** | `internal/worker/sweep.go` keeps a container when the job exists, is non-terminal (`succeeded`/`failed` excluded), and `ref.Attempt == job.Attempts` — so a `queued` job is still treated as live. | A `queued` job owns no container. The startup/periodic sweep must keep a container only when the job exists, status is `leased` or `running`, and `ref.Attempt == job.Attempts`. `docs/spec.md` §7 and `docs/plan.md` M2-T2/M2-T6 are updated; code fix pending. |
 | **`started_at` semantics** | `store.MarkRunning` sets `status='running'` and `started_at=now()` before image inspect, container create, and container start. | `started_at` is the time the worker marks the attempt `running`, not container-start time. `docs/spec.md` §6/§7 and `docs/plan.md` are now aligned; the M3-T6 k6 trend is `queue_to_marked_running` (`started_at - created_at`). |
-| **Claim throughput measurement** | No claim-throughput measurement exists yet. | `docs/plan.md` defines **M4-T0** before M4-T1 to benchmark `ClaimJobs` throughput (single-worker and 8-worker, 10,000-job queue, batch 100) and record it in `docs/verification.md`; M4-T1 cites the measured number. |
+| **Claim throughput measurement** | M4-T0 `BenchmarkClaimJobs` (10,000-job queue, batch 100) is recorded in `docs/verification.md`: ~5,399 claims/s with one worker and ~17,618 claims/s with 8 workers, and is cited in `docs/architecture.md` §1. | Measured; no longer open. |
 | **Router-level error envelope** | Unmatched routes (404), method-not-allowed (405), and panic recovery use chi defaults, not the stable JSON error envelope. | Router-level 404/405/panic responses must emit `{"error":{"code":…,"message":…,"details":[]}}` with `method_not_allowed` for 405. `docs/spec.md` §8 and `docs/plan.md` M1-T4/M2-T6 are updated; code fix pending. |
 | **DB context bounds** | Only Docker calls are bounded (10 s per call, 10 s cleanup, run timeout). Store calls use the request or worker context without a per-call deadline. | Every store/DB call must have a bounded context/deadline. `docs/plan.md` M2-T2/M2-T6 and `docs/reviews/m2-production-paranoia.md` (rows 24–25) track them; code fix pending. |
 
