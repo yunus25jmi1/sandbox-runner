@@ -7,6 +7,44 @@ const API_KEY = __ENV.API_KEY || '';
 if (!BASE_URL) {
   throw new Error('BASE_URL is required (for example https://sandbox.example.com)');
 }
+// The load test creates real jobs, so it refuses to target anything but a
+// local address unless ALLOW_NON_LOCAL=true is set explicitly.
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+function hostOf(url) {
+  const match = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/?#]*)/.exec(url);
+  if (!match) {
+    throw new Error(`BASE_URL must be a valid URL (got ${url})`);
+  }
+  let authority = match[1];
+  const at = authority.lastIndexOf('@');
+  if (at >= 0) {
+    authority = authority.slice(at + 1);
+  }
+  if (authority.startsWith('[')) {
+    const end = authority.indexOf(']');
+    if (end < 0) {
+      throw new Error(`BASE_URL must be a valid URL (got ${url})`);
+    }
+    return authority.slice(1, end).toLowerCase();
+  }
+  const colon = authority.lastIndexOf(':');
+  if (colon >= 0) {
+    authority = authority.slice(0, colon);
+  }
+  if (!authority) {
+    throw new Error(`BASE_URL must be a valid URL (got ${url})`);
+  }
+  return authority.toLowerCase();
+}
+function assertSafeTarget(url) {
+  const host = hostOf(url);
+  if (!LOCAL_HOSTS.has(host) && __ENV.ALLOW_NON_LOCAL !== 'true') {
+    throw new Error(
+      `refusing to run against non-local BASE_URL host ${host}; set ALLOW_NON_LOCAL=true to target a deployed environment`
+    );
+  }
+}
+assertSafeTarget(BASE_URL);
 if (!API_KEY) {
   throw new Error('API_KEY is required');
 }

@@ -16,7 +16,6 @@ import (
 type fakeContainers struct {
 	refs       []ContainerRef
 	removed    []string
-	keepErr    error
 	removeErrs map[string]error
 }
 

@@ -82,8 +82,9 @@ release:
 	cd dist && rm -f SHA256SUMS && (command -v sha256sum >/dev/null 2>&1 && sha256sum api-linux-amd64 worker-linux-arm64 migrate-linux-arm64 || shasum -a 256 api-linux-amd64 worker-linux-arm64 migrate-linux-arm64) > SHA256SUMS
 
 # k6 reads BASE_URL and API_KEY from the environment; IMAGE overrides the
-# default multi-arch alpine:3.20 manifest-list digest.
+# default multi-arch alpine:3.20 manifest-list digest. jobs.js refuses a
+# non-local BASE_URL unless ALLOW_NON_LOCAL=true is passed.
 bench:
 	docker run --rm --network host \
-		-e BASE_URL -e API_KEY -e IMAGE -e RATE -e ITERATIONS -e POLL_TIMEOUT_MS \
+		-e BASE_URL -e API_KEY -e IMAGE -e RATE -e ITERATIONS -e POLL_TIMEOUT_MS -e ALLOW_NON_LOCAL \
 		-v "$$(pwd)/bench/k6:/scripts" grafana/k6:0.54.0@sha256:1f40432b1cbe7234e977f96c362c9bc550a2d2b583d014dd8669fe40d3e9e755 run /scripts/jobs.js

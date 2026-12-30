@@ -59,7 +59,9 @@ enabled. Boot volumes total ~141 GB (3 × 47 GB).
 | `pids_limit` | no | 128 | 16–512 |
 | `max_attempts` | no | 2 | 1–5 |
 
-Body limit: 128 KiB. `Content-Type: application/json` required.
+Body limit: 128 KiB. `Content-Type: application/json` required. Duplicate keys in any
+JSON object in the request body are rejected with `422 validation_failed` (field `body`);
+the last occurrence never wins.
 
 The API applies defaults, validates, and computes `payload_hash = sha256(canonical normalized
 spec)`. The normalized spec is the struct after defaults; `env` is marshaled with sorted keys

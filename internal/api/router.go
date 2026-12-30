@@ -17,7 +17,7 @@ import (
 // stays reachable for the load balancer.
 func (s *Server) router() http.Handler {
 	mux := chi.NewRouter()
-	mux.Use(s.metricsMiddleware, middleware.RequestID, sanitizeRequestID, s.requestLog, s.recoverer)
+	mux.Use(s.metricsMiddleware, middleware.RequestID, sanitizeRequestID, s.requestLog, s.recoverer, headNoBody, middleware.GetHead)
 
 	mux.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, codeNotFound, "route not found")
@@ -38,6 +38,37 @@ func (s *Server) router() http.Handler {
 		r.Get("/v1/jobs/{id}/logs", s.getJobLogs)
 	})
 	return mux
+}
+
+// headNoBody drops the response body for HEAD requests so the result matches
+// the wire behaviour net/http applies, including under httptest recorders.
+func headNoBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w = &headResponseWriter{ResponseWriter: w}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type headResponseWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (w *headResponseWriter) WriteHeader(status int) {
+	if w.wrote {
+		return
+	}
+	w.wrote = true
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *headResponseWriter) Write(p []byte) (int, error) {
+	if !w.wrote {
+		w.WriteHeader(http.StatusOK)
+	}
+	return len(p), nil
 }
 
 // allowedMethodsFor lists the methods the router would accept for path, so a

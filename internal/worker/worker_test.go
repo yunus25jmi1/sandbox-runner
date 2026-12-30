@@ -51,10 +51,9 @@ func TestMain(m *testing.M) {
 type runBlockMode int
 
 const (
-	// blockNone returns the configured result immediately.
-	blockNone runBlockMode = iota
+	// The zero mode returns the configured result immediately.
 	// blockRelease waits for the release channel or for context cancellation.
-	blockRelease
+	blockRelease runBlockMode = iota + 1
 	// blockContext waits only for context cancellation.
 	blockContext
 )

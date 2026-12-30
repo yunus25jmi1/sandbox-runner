@@ -231,13 +231,16 @@ containerized Postgres caveat from the seed step applies. The proof must end wit
 ## 7. k6 benchmark
 
 Run the 1,000-iteration, 8 rps benchmark against node-1's API from a Linux host with
-Docker (node-1 works; `make bench` uses `--network host`):
+Docker (node-1 works; `make bench` uses `--network host`). `bench/k6/jobs.js` only
+accepts localhost targets by default, so a deployed target requires
+`ALLOW_NON_LOCAL=true`:
 
 ```bash
 BASE_URL="http://<node-1-lan-ip>:8080" \
 API_KEY="$API_KEY" \
 IMAGE="alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc" \
 ITERATIONS=1000 RATE=8 POLL_TIMEOUT_MS=120000 \
+ALLOW_NON_LOCAL=true \
 make bench
 ```
 
