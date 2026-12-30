@@ -19,9 +19,8 @@ reviews:
     drafts: false
     auto_incremental_review: true
   path_filters:
-    # Generated docs and the CodeRabbit config itself are review noise; Go and SQL stay in.
+    # The CodeRabbit config itself and Markdown docs are review noise; Go and SQL stay in.
     - "!.coderabbit.yaml"
-    - "!graphify-out/**"
     - "!**/*.md"
   tools:
     shellcheck:
