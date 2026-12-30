@@ -1,4 +1,0 @@
-set -euo pipefail
-KEY='${key_path}'
-TARGET='${user}@${host}'
-printf '%s' "$SUDO_PASSWORD" | ssh -i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes "$TARGET" 'umask 077; cat > /tmp/sandbox-tf-sudo'

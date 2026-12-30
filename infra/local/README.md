@@ -30,6 +30,21 @@ and local/remote provisioners, so no external Terraform providers are downloaded
 
 - Key-based SSH to both hosts as the configured user, with sudo access (password
   supplied as a sensitive variable).
+- The expected SSH host public key of each node, set via `node_1_host_key` and
+  `node_2_host_key`. Terraform verifies each node against these keys, rejecting
+  MITM hosts. Collect all key types offered by the nodes (then compare against a
+  trusted fingerprint):
+
+  ```bash
+  ssh-keyscan -t rsa,ecdsa,ed25519 192.168.1.16 | awk '{print $2, $3}'
+  ssh-keyscan -t rsa,ecdsa,ed25519 192.168.1.18 | awk '{print $2, $3}'
+  ```
+
+  Pin the key Terraform negotiates. Its SSH client leaves `HostKeyAlgorithms`
+  unset, so its default preference order is rsa-sha2-512 / rsa-sha2-256 / ssh-rsa,
+  then ecdsa-sha2-nistp256/384/521, then ssh-ed25519. Pin the `ssh-rsa` key when
+  the node offers it, otherwise ECDSA, otherwise Ed25519; pinning an Ed25519 key
+  against a host that also offers RSA will fail the host key check.
 - Host bootstrap (`docker`, `runsc`, pinned alpine image) is outside this module; run
   `scripts/setup-local-host.sh` on a clean node first.
 
@@ -83,6 +98,14 @@ does not restart healthy services.
 - `terraform.tfvars`, `.terraform/`, and plan files are gitignored. Never commit the
   sudo password, API key, or a tfvars file.
 - Keep the state file private; treat it like any other operational state.
+- The node env (with `DATABASE_URL`) and sudo password are streamed over pinned SSH
+  into `~/.sandbox-tf` (mode 0700, files 0600) and removed by a remote `trap` on
+  both success and failure; the migration script is piped directly to `bash -s` on
+  node-1. Nothing secret is staged in `/tmp`.
+- Every SSH/SCP call, including the local-exec helpers that upload binaries, node
+  provisioning, and migration, uses a temporary known_hosts file populated with
+  `node_1_host_key` / `node_2_host_key` and `StrictHostKeyChecking=yes`. There is
+  no trust-on-first-use `accept-new` path.
 
 ## Known caveats
 
