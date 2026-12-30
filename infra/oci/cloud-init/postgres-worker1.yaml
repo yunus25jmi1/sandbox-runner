@@ -56,7 +56,9 @@ write_files:
           exit 1
           ;;
       esac
-      if [ -n "$(printf '%s' "$url" | LC_ALL=C tr -d 'A-Za-z0-9._~:/?#@!$&()*+,;=%-')" ]; then
+      safe_chars="$(printf '%s' "$url" | LC_ALL=C tr -cd 'A-Za-z0-9._~:/?#@!$&()*+,;=%-' | wc -c | tr -d ' ')"
+      total_chars="$(printf '%s' "$url" | LC_ALL=C wc -c | tr -d ' ')"
+      if [ "$safe_chars" != "$total_chars" ]; then
         echo "sandbox-fetch: URL contains unsafe characters" >&2
         exit 1
       fi
