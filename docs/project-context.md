@@ -672,5 +672,5 @@ completed job with logs returns `302` with a presigned `Location` (default 5 min
 | [`docs/plan.md`](plan.md) | task-by-task plan with exact files and verification commands for all four milestones |
 | [`docs/verification.md`](verification.md) | recorded evidence for every completed gate, M0 through M2-T6 |
 | [`docs/reviews/m2-production-paranoia.md`](reviews/m2-production-paranoia.md) | M2-T6 production-paranoia review: 23 checklist rows, fixed findings, gate result |
-| [`metrics.md`](metrics.md) | delivery metrics from the M1 audit follow-up onward |
+| [`metrics.md`](../metrics.md) | delivery metrics from the M1 audit follow-up onward |
 | `AGENTS.md` / `CLAUDE.md` | execution rules and hard constraints |
