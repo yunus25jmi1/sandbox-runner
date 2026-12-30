@@ -42,7 +42,7 @@ if [[ ! -f "$DEST/grafana.env" ]]; then
   if command -v openssl >/dev/null 2>&1; then
     password="$(openssl rand -hex 16)"
   else
-    password="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32)"
+    password="$(head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-32)"
   fi
   umask 077
   cat >"$DEST/grafana.env" <<EOF
@@ -60,18 +60,20 @@ EOF
   echo "generated $DEST/grafana.env (root-only)"
 fi
 
-# postgres_exporter datasource comes from the app's existing node-1 env file.
-if [[ ! -f "$DEST/postgres-exporter.env" ]]; then
-  db_url="$(grep -m1 '^DATABASE_URL=' /etc/sandbox/env | cut -d= -f2-)"
-  if [[ -z "$db_url" ]]; then
-    echo "could not read DATABASE_URL from /etc/sandbox/env" >&2
-    exit 1
-  fi
-  umask 077
-  printf 'DATA_SOURCE_NAME=%s\n' "$db_url" >"$DEST/postgres-exporter.env"
-  chmod 600 "$DEST/postgres-exporter.env"
-  echo "generated $DEST/postgres-exporter.env (root-only)"
+# postgres_exporter datasource comes from the app's existing node-1 env file;
+# regenerate on every deploy so a rotated DATABASE_URL is picked up.
+db_url=""
+if [[ -f /etc/sandbox/env ]]; then
+  db_url="$(grep -m1 '^DATABASE_URL=' /etc/sandbox/env | cut -d= -f2- || true)"
 fi
+if [[ -z "$db_url" ]]; then
+  echo "could not read DATABASE_URL from /etc/sandbox/env" >&2
+  exit 1
+fi
+umask 077
+printf 'DATA_SOURCE_NAME=%s\n' "$db_url" >"$DEST/postgres-exporter.env"
+chmod 600 "$DEST/postgres-exporter.env"
+echo "generated $DEST/postgres-exporter.env (root-only)"
 
 for image in "$PROM_IMAGE" "$GRAFANA_IMAGE" "$PG_EXPORTER_IMAGE" "$NODE_EXPORTER_IMAGE"; do
   if ! docker image inspect "$image" >/dev/null 2>&1; then

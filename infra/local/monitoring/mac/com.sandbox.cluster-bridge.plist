@@ -8,7 +8,6 @@
   <array>
     <string>/usr/bin/ssh</string>
     <string>-N</string>
-    <string>-g</string>
     <string>-o</string><string>BatchMode=yes</string>
     <string>-o</string><string>UseKeychain=no</string>
     <string>-o</string><string>ExitOnForwardFailure=yes</string>
@@ -16,8 +15,8 @@
     <string>-o</string><string>ServerAliveCountMax=3</string>
     <string>-o</string><string>ConnectTimeout=10</string>
     <string>-o</string><string>StrictHostKeyChecking=accept-new</string>
-    <string>-L</string><string>0.0.0.0:15432:127.0.0.1:5432</string>
-    <string>-L</string><string>0.0.0.0:18080:127.0.0.1:8080</string>
+    <string>-L</string><string>192.168.1.19:15432:127.0.0.1:5432</string>
+    <string>-L</string><string>127.0.0.1:18080:127.0.0.1:8080</string>
     <string>-L</string><string>127.0.0.1:13000:127.0.0.1:3000</string>
     <string>-R</string><string>127.0.0.1:19100:127.0.0.1:19100</string>
     <string>-R</string><string>127.0.0.1:19101:127.0.0.1:19101</string>
@@ -30,8 +29,8 @@
   <key>ThrottleInterval</key>
   <integer>10</integer>
   <key>StandardOutPath</key>
-  <string>/Users/yunus/.capy/work/bridge/cluster-bridge.log</string>
+  <string>/tmp/sandbox-cluster-bridge.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/yunus/.capy/work/bridge/cluster-bridge.err.log</string>
+  <string>/tmp/sandbox-cluster-bridge.err.log</string>
 </dict>
 </plist>

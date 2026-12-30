@@ -94,15 +94,22 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sandbox.node2-metric
 Open Grafana at <http://127.0.0.1:13000> (admin + password from
 `~/sandbox-monitoring.env`). Dashboards are in the **Sandbox** folder.
 
+The bridge binds the Docker relay on the Mac to `192.168.1.19:15432` so node-2
+can reach Postgres on node-1 through the Mac. That is the Mac's LAN IP: change
+it in the plist if the Mac's address differs, and note the relay is only
+reachable on the home LAN. The API (`18080`) and Grafana (`13000`) forwards bind
+to `127.0.0.1` only. LaunchAgent logs go to `/tmp/sandbox-cluster-bridge*.log`
+and `/tmp/sandbox-node2-metrics-bridge*.log`.
+
 ## Verify without a browser
 
 ```bash
 curl -fsS http://127.0.0.1:13000/api/health
 # prometheus targets via grafana proxy (admin basic auth)
 source ~/sandbox-monitoring.env
-curl -fsS -u "admin:$GRAFANA_ADMIN_PASSWORD" \
+curl -fsS -u "admin:$GF_SECURITY_ADMIN_PASSWORD" \
   'http://127.0.0.1:13000/api/datasources/proxy/uid/prometheus/api/v1/query?query=up'
-curl -fsS -u "admin:$GRAFANA_ADMIN_PASSWORD" \
+curl -fsS -u "admin:$GF_SECURITY_ADMIN_PASSWORD" \
   'http://127.0.0.1:13000/api/search?type=dash-db'
 ```
 
