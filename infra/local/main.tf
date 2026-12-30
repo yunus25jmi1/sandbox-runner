@@ -27,12 +27,18 @@ locals {
     name => fileexists(source) ? filesha256(source) : "missing"
   }
 
+  postgres_user = "sandbox"
+  postgres_db   = "sandbox"
+
+  node_1_database_url = "postgres://${local.postgres_user}:${urlencode(var.postgres_password)}@${var.node_1_database_host}:${var.node_1_database_port}/${local.postgres_db}?sslmode=${var.postgres_sslmode}"
+  node_2_database_url = "postgres://${local.postgres_user}:${urlencode(var.postgres_password)}@${var.node_2_database_host}:${var.node_2_database_port}/${local.postgres_db}?sslmode=${var.postgres_sslmode}"
+
   extra_env_lines = [
     for key in sort(keys(var.extra_env)) : "${key}=${var.extra_env[key]}"
   ]
 
   node_1_env = join("\n", concat([
-    "DATABASE_URL=${var.node_1_database_url}",
+    "DATABASE_URL=${local.node_1_database_url}",
     "LISTEN_ADDR=${var.node_1_listen_addr}",
     "METRICS_ADDR=${var.node_1_metrics_addr}",
     "ALLOWED_IMAGE_PREFIXES=${var.allowed_image_prefixes}",
@@ -41,7 +47,7 @@ locals {
   ], local.extra_env_lines, [""]))
 
   node_2_env = join("\n", concat([
-    "DATABASE_URL=${var.node_2_database_url}",
+    "DATABASE_URL=${local.node_2_database_url}",
     "ALLOWED_IMAGE_PREFIXES=${var.allowed_image_prefixes}",
     "WORKER_ID=${var.node_2_worker_id}",
     "WORKER_METRICS_ADDR=${var.worker_metrics_addr}",
@@ -92,34 +98,29 @@ resource "terraform_data" "postgres" {
     var.postgres_volume,
     tostring(var.postgres_host_port),
     var.postgres_bind_address,
+    sha256(var.postgres_password),
   ]
 
-  connection {
-    type        = "ssh"
-    host        = var.node_1_host
-    user        = var.node_1_user
-    private_key = file(local.ssh_key_path)
-    host_key    = var.node_1_host_key
-    timeout     = "30s"
-  }
-
-  provisioner "file" {
-    content = templatefile("${path.module}/scripts/postgres.sh.tftpl", {
-      container = var.postgres_container
-      image     = var.postgres_image
-      volume    = var.postgres_volume
-      host_port = var.postgres_host_port
-      bind_addr = var.postgres_bind_address
+  provisioner "local-exec" {
+    interpreter = ["bash", "-c"]
+    environment = {
+      POSTGRES_SCRIPT = templatefile("${path.module}/scripts/postgres.sh.tftpl", {
+        container = var.postgres_container
+        image     = var.postgres_image
+        volume    = var.postgres_volume
+        host_port = var.postgres_host_port
+        bind_addr = var.postgres_bind_address
+        password  = var.postgres_password
+        user      = local.postgres_user
+        db        = local.postgres_db
+      })
+    }
+    command = templatefile("${path.module}/scripts/provision-postgres.sh.tftpl", {
+      key_path = local.ssh_key_path
+      host     = var.node_1_host
+      user     = var.node_1_user
+      host_key = var.node_1_host_key
     })
-    destination = "/tmp/sandbox-tf-postgres.sh"
-  }
-
-  provisioner "remote-exec" {
-    inline = [
-      "set -e",
-      "trap 'rm -f /tmp/sandbox-tf-postgres.sh' EXIT",
-      "bash /tmp/sandbox-tf-postgres.sh",
-    ]
   }
 }
 
@@ -213,7 +214,7 @@ resource "terraform_data" "migrate_seed" {
     var.node_1_host,
     var.node_1_user,
     var.node_1_host_key,
-    sha256(var.node_1_database_url),
+    sha256(local.node_1_database_url),
     local.binary_hashes["migrate"],
     var.seed_operator_api_key_sha256,
     var.operator_tenant_name,
@@ -238,7 +239,7 @@ resource "terraform_data" "migrate_seed" {
     interpreter = ["bash", "-c"]
     environment = {
       MIGRATE_SCRIPT = templatefile("${path.module}/scripts/migrate-seed.sh.tftpl", {
-        db_url_b64     = base64encode(var.node_1_database_url)
+        db_url_b64     = base64encode(local.node_1_database_url)
         binary_dir     = var.binary_dir
         seed_hash      = var.seed_operator_api_key_sha256
         seed_hash_b64  = base64encode(var.seed_operator_api_key_sha256)

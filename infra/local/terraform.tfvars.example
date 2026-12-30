@@ -19,11 +19,19 @@ node_2_user = "yunus"
 node_1_host_key = "ssh-rsa AAAA...replace-with-node-1-host-key..."
 node_2_host_key = "ssh-rsa AAAA...replace-with-node-2-host-key..."
 
-node_1_database_url = "postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable"
+# Required: password for the PostgreSQL sandbox role. At least 16 characters,
+# not "sandbox", no whitespace/quotes/backslashes. Prefer TF_VAR_postgres_password
+# over storing it in a file. The node DATABASE_URLs are derived from this value.
+# postgres_password = "replace-with-a-long-random-password"
+
+# Where node-1's services reach Postgres (container port is loopback-bound).
+node_1_database_host = "127.0.0.1"
+node_1_database_port = 5432
 # node-2 reaches node-1's Postgres through the Mac SSH relay while the Wi-Fi AP
-# isolates clients. Replace with postgres://sandbox:sandbox@<node-1-lan-ip>:5432/...
-# once direct LAN routing is restored.
-node_2_database_url = "postgres://sandbox:sandbox@192.168.1.19:15432/sandbox?sslmode=disable"
+# isolates clients. Switch to node-1's LAN IP (and port 5432) once direct LAN
+# routing is restored, and restrict port 5432 at the network layer to node-2.
+node_2_database_host = "192.168.1.19"
+node_2_database_port = 15432
 
 postgres_image        = "postgres:17-alpine"
 postgres_volume       = "sandbox-pgdata"
