@@ -9,10 +9,11 @@ file comes from that verification log.
 
 Postgres is both the source of truth and the queue. A worker claims jobs with a single
 atomic CTE: `SELECT ... FROM jobs WHERE status = 'queued' AND attempts < max_attempts
-ORDER BY created_at, id ... FOR UPDATE SKIP LOCKED`, then sets `status = 'leased'`,
-`attempts = attempts + 1`, `worker_id`, and `lease_expires_at = now() + lease_ttl` in
-the same statement. The ordering is served by the partial index
-`jobs_claim_idx (created_at, id) WHERE status = 'queued'`; `SKIP LOCKED` lets
+AND next_run_at <= now() ORDER BY next_run_at, created_at, id ... FOR UPDATE SKIP
+LOCKED`, then sets `status = 'leased'`, `attempts = attempts + 1`, `worker_id`, and
+`lease_expires_at = now() + lease_ttl` in the same statement. The ordering is served by
+the partial index `jobs_claim_idx (next_run_at, created_at, id) WHERE status = 'queued'`;
+`SKIP LOCKED` lets
 concurrent workers walk past rows another claim already holds, so no row is handed to
 two workers and no worker blocks on a peer's claim.
 
@@ -58,7 +59,9 @@ so a broker's higher claim ceiling would not move the system's limiting factor.
 **Execution is at-least-once, never exactly-once.** A worker can lose its lease while
 its container is still running — a SIGKILL, a network partition, or a rejected
 heartbeat — and the reclaim loop returns the job to `queued` when
-`attempts < max_attempts` (default 2, range 1–5). The next claim increments `attempts`
+`attempts < max_attempts` (default 2, range 1–5), with `next_run_at` set to a jittered
+exponential backoff (`min(60, 2^attempts)` seconds, ±10%) so a failing job cannot
+hot-loop. The next claim past `next_run_at` increments `attempts`
 and runs the job again. Guards on `MarkRunning` and `CompleteJob` (`id`, `worker_id`,
 `attempts`, active status) prevent a stale worker from double-completing a row, but
 nothing prevents the container from executing twice.

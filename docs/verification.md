@@ -1603,3 +1603,55 @@ Observed (all exit 0):
 Not exercised: no live OCI VMs are deployed in this change, so the cloud-init
 runs, remote `deploy.sh` transfer, and failover flow were verified by render,
 static analysis, and local `psql`/`curl` probes only.
+
+## R3 — jittered retry backoff via `next_run_at`
+
+Date: 2026-12-30. Files: `db/migrations/003_next_run_at.sql`,
+`internal/store/lease.go`, `internal/store/lease_test.go`,
+`internal/testutil/db.go`, `internal/worker/worker_test.go`,
+`db/validation/001_lifecycle.sql`, `docs/spec.md`, `docs/architecture.md`.
+
+- Migration adds `jobs.next_run_at timestamptz NOT NULL DEFAULT now()` and rebuilds
+  `jobs_claim_idx` as `(next_run_at, created_at, id) WHERE status = 'queued'`.
+- `ClaimJobs` adds `next_run_at <= now()` and orders by `next_run_at, created_at, id`.
+- `ReclaimExpired` requeue branch sets
+  `next_run_at = now() + make_interval(secs => least(60, power(2, attempts)) * (0.9 + random() * 0.2))`.
+  Exhausted jobs leave `next_run_at` unchanged.
+- Blast-radius protocol: `\d+ jobs` before the migration showed no `next_run_at` and
+  the old `jobs_claim_idx (created_at, id) WHERE status = 'queued'` index;
+  `rg` found the only `ClaimJobs`/`ReclaimExpired` callers in `internal/worker`; contract
+  docs and the lifecycle proof were updated in the same change.
+- Tests added/updated: `TestReclaimExpired` asserts a requeued job is not claimable
+  until the backoff elapses (verified by immediate `ClaimJobs` returning 0 after
+  reclaim, then clearing `next_run_at` to simulate clock passage — no sleeps).
+  `TestReclaimBackoff` drives attempts 1–4 and asserts the requeue delay falls in
+  `[0.88, 1.12] × 2^attempts` seconds (the ±10% jitter window plus query-latency
+  slack), and probes the SQL backoff term: `least(60, power(2, 5)) = 32`,
+  `least(60, power(2, 10)) = 60` (the 60s cap is unreachable through the lifecycle
+  because `jobs_attempts_bounds` limits `attempts` to 5).
+- Verification environment note: `docker compose up -d postgres` could not bind port
+  5432 because a matching Postgres 17 compose container from another thread in the
+  same Colima context already held it. All DB tests therefore ran against that
+  already-running server at the standard `TEST_DATABASE_URL`
+  (`postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable`).
+
+Commands run and observed (all exit 0):
+
+```bash
+TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable' \
+  go test -race -count=1 ./...
+test -z "$(gofmt -l .)" && go vet ./...
+```
+
+- `internal/api` ok 3.750s, `internal/config` ok 1.030s, `internal/ids` ok 1.025s,
+  `internal/sandbox` ok 1.511s, `internal/store` ok 2.919s, `internal/wiro` ok 1.102s,
+  `internal/worker` ok 7.518s; `gofmt`/`go vet` clean.
+- `db/validation/001_lifecycle.sql` passed against a migrated scratch database
+  (`VALIDATION_OK`).
+- `EXPLAIN (ANALYZE, BUFFERS)` on the new claim statement with 20,000 queued rows:
+  `Index Scan using jobs_claim_idx on jobs`, `Index Cond: (next_run_at <= now())`,
+  `Filter: ((attempts < max_attempts) AND (status = 'queued'::text))`; update join via
+  `Index Scan using jobs_pkey`; no `Seq Scan`.
+
+Not exercised: live OCI deployment or worker draining against a real backlog; the
+backoff cap relies on direct SQL assertion because the schema bounds `attempts <= 5`.

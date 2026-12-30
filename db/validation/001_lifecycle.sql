@@ -28,7 +28,8 @@ VALUES ('00000000-0000-0000-0000-0000000000aa', 'job-1',
 WITH picked AS (
     SELECT id FROM jobs
     WHERE status = 'queued' AND attempts < max_attempts
-    ORDER BY created_at, id
+      AND next_run_at <= now()
+    ORDER BY next_run_at, created_at, id
     FOR UPDATE SKIP LOCKED
     LIMIT 1
 )
@@ -93,7 +94,8 @@ VALUES ('00000000-0000-0000-0000-0000000000aa', 'job-2',
 WITH picked AS (
     SELECT id FROM jobs
     WHERE status = 'queued' AND attempts < max_attempts
-    ORDER BY created_at, id
+      AND next_run_at <= now()
+    ORDER BY next_run_at, created_at, id
     FOR UPDATE SKIP LOCKED
     LIMIT 1
 )
@@ -116,6 +118,10 @@ SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
     lease_expires_at = NULL,
     worker_id = CASE WHEN attempts >= max_attempts THEN worker_id END,
     started_at = CASE WHEN attempts >= max_attempts THEN started_at END,
+    next_run_at = CASE WHEN attempts >= max_attempts THEN next_run_at
+        ELSE now() + make_interval(secs =>
+            least(60, power(2, attempts)) * (0.9 + random() * 0.2))
+    END,
     updated_at = now()
 WHERE idempotency_key = 'job-2'
   AND status IN ('leased','running') AND lease_expires_at < now();
@@ -133,10 +139,26 @@ BEGIN
     END IF;
 END $$;
 
+-- The requeued job is in backoff: its next_run_at is in the future.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM jobs
+        WHERE idempotency_key = 'job-2' AND next_run_at > now()
+    ) THEN
+        RAISE EXCEPTION 'requeued job was not given a future next_run_at';
+    END IF;
+END $$;
+
+-- Simulate the backoff elapsing so the second attempt is due.
+UPDATE jobs SET next_run_at = now() - interval '1 second'
+WHERE idempotency_key = 'job-2';
+
 WITH picked AS (
     SELECT id FROM jobs
     WHERE status = 'queued' AND attempts < max_attempts
-    ORDER BY created_at, id
+      AND next_run_at <= now()
+    ORDER BY next_run_at, created_at, id
     FOR UPDATE SKIP LOCKED
     LIMIT 1
 )
@@ -170,6 +192,10 @@ SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
     lease_expires_at = NULL,
     worker_id = CASE WHEN attempts >= max_attempts THEN worker_id END,
     started_at = CASE WHEN attempts >= max_attempts THEN started_at END,
+    next_run_at = CASE WHEN attempts >= max_attempts THEN next_run_at
+        ELSE now() + make_interval(secs =>
+            least(60, power(2, attempts)) * (0.9 + random() * 0.2))
+    END,
     updated_at = now()
 WHERE idempotency_key = 'job-2'
   AND status IN ('leased','running') AND lease_expires_at < now();
