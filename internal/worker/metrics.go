@@ -14,6 +14,7 @@ type workerMetrics struct {
 	registry  *prometheus.Registry
 	claimed   prometheus.Counter
 	duration  prometheus.Histogram
+	stages    *prometheus.HistogramVec
 	failures  *prometheus.CounterVec
 	reclaimed *prometheus.CounterVec
 	handler   http.Handler
@@ -32,6 +33,11 @@ func newWorkerMetrics() *workerMetrics {
 			Help:    "Wall-clock time spent executing a claimed job.",
 			Buckets: prometheus.DefBuckets,
 		}),
+		stages: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "sandbox_job_stage_duration_seconds",
+			Help:    "Time spent in one stage of a claimed job, by stage.",
+			Buckets: prometheus.ExponentialBuckets(0.001, 2, 16),
+		}, []string{"stage"}),
 		failures: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "sandbox_job_failures_total",
 			Help: "Completed job attempts by failure reason.",
@@ -41,7 +47,7 @@ func newWorkerMetrics() *workerMetrics {
 			Help: "Expired leases reclaimed, by outcome: requeued or exhausted.",
 		}, []string{"outcome"}),
 	}
-	registry.MustRegister(m.claimed, m.duration, m.failures, m.reclaimed)
+	registry.MustRegister(m.claimed, m.duration, m.stages, m.failures, m.reclaimed)
 	m.handler = promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 	return m
 }

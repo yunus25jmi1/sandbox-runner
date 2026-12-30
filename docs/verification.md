@@ -2006,3 +2006,120 @@ systemctl is-active sandbox-worker sandbox-reaper.timer → active, active
 Not exercised: OCI Terraform apply, seed on ARM-1, cross-VM failover on the
 ARM workers, and the 1,000-iteration k6 benchmark on the ARM workers (no OCI
 credentials in this environment).
+
+## Worker concurrency sweep — WORKER_CONCURRENCY 1/2/4/8 with per-stage timings
+
+Date: 2026-12-30. Self-hosted two-node cluster: node-1 (Ubuntu 26.04, 2 vCPU,
+Postgres 17 + sandbox-api + sandbox-worker) and node-2 (Debian, 2 vCPU,
+sandbox-worker), both running job containers under gVisor `runsc` in systrap
+mode (no `/dev/kvm`). Motivated by the 1,000-iteration k6 run at 8 rps that
+completed 154 iterations (0.63 jobs/s, `queue_to_marked_running` p50 45 s).
+
+### Instrumentation added
+
+Before this change a claim exposed only the worker histogram
+`sandbox_job_duration_seconds` (whole `execute`) and the job row timestamps
+(`created_at`, `started_at`, `finished_at`); nothing inside a claim or inside
+`sandbox.Runner.Run` was timed. Added without changing behaviour or the HTTP
+surface:
+
+- `sandbox.Result.Stages` (`map[string]time.Duration`, `internal/sandbox/result.go`)
+  with `image_inspect`, `create`, `attach`, `start`, `wait`, `stop`, `inspect`,
+  `drain`, `stdin`, `remove` laps recorded in `internal/sandbox/runner.go`.
+- Worker histogram `sandbox_job_stage_duration_seconds{stage}`
+  (`internal/worker/metrics.go`) observing the runner laps as `sandbox_*` plus
+  worker-side `claim_sweep`, `mark_running`, `sandbox_run`, `log_upload`,
+  `complete`. Documented in `docs/spec.md` §11.
+- One structured log line per attempt: `msg="job stages"` with `job_id`,
+  `attempt`, `worker_id`, `status` and `stage_ms` (milliseconds per stage). No
+  tenant, payload, env value, or secret is logged.
+
+### Method
+
+Instrumented worker built from this branch was installed on both nodes
+(`/opt/sandbox/bin/worker`). Each round: set `WORKER_CONCURRENCY` in the
+systemd drop-in on both nodes, `daemon-reload`, restart `sandbox-worker`,
+confirm the `worker started` line reports the new concurrency, drain the
+cluster to zero queued/running jobs and zero sandbox containers, then submit a
+burst of 20 identical `alpine` `sh -c true` jobs (`timeout_seconds=30`,
+`max_attempts=1`) with fresh idempotency keys through the API on node-1 and
+wait until every job reached `succeeded`. Timings come from the `jobs` row
+(`created_at`, `started_at`, `finished_at`) and the worker `job stages` lines.
+Two rounds per concurrency (40 jobs each, all succeeded), concurrency restored
+to 4 afterwards.
+
+Commands (SSH key auth; the operator key was passed via `API_KEY` and is not
+recorded):
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o worker-linux-amd64 ./cmd/worker
+scp worker-linux-amd64 node-1:/tmp/worker-sweep   # and node-2
+ssh node-1 'sudo install -m 0755 /tmp/worker-sweep /opt/sandbox/bin/worker'   # and node-2
+
+# per concurrency N in 1,2,4,8, per node node-1/node-2:
+ssh $node "sudo sh -c 'printf \"[Service]\nEnvironment=WORKER_CONCURRENCY=N\n\" > \
+  /etc/systemd/system/sandbox-worker.service.d/concurrency.conf' && \
+  sudo systemctl daemon-reload && sudo systemctl restart sandbox-worker"
+ssh $node 'sudo journalctl -u sandbox-worker -n 4 --no-pager -o cat | grep "worker started"'
+
+# per round (two rounds each; SSH tunnel 127.0.0.1:18080 -> node-1:8080):
+API_KEY=... python3 harness.py --n 20 --label cNrR --out round-cNrR.json
+```
+
+### Results
+
+`queue→running` is `started_at − created_at`; `sandbox_run` is the wall time of
+one `Runner.Run` (image inspect + create + attach + start + wait + inspect +
+drain + remove) per job. Values are milliseconds over the 40 jobs unless noted.
+
+| WORKER_CONCURRENCY (node / cluster slots) | jobs/s r1 | r2 | pooled | queue→running p50 | p99 | sandbox_run p50 | p99 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 / 2 | 0.445 | 0.442 | 0.444 | 18965 | 39508 | 3393 | 5669 |
+| 2 / 4 | 0.610 | 0.604 | 0.607 | 14080 | 27375 | 5607 | 7671 |
+| 4 / 8 | 0.664 | 0.697 | 0.680 | 9083 | 20558 | 10200 | 13330 |
+| 8 / 16 | 0.642 | 0.665 | 0.653 | 786 | 21121 | 18516 | 26223 |
+
+Per-stage p50 / p99 (ms):
+
+| stage | c=1 p50 / p99 | c=2 p50 / p99 | c=4 p50 / p99 | c=8 p50 / p99 |
+| --- | --- | --- | --- | --- |
+| image_inspect | 77 / 119 | 78 / 143 | 84 / 193 | 96 / 290 |
+| create | 1092 / 1526 | 1829 / 2459 | 3069 / 4732 | 4292 / 6813 |
+| attach | 1 / 4 | 2 / 5 | 3 / 34 | 6 / 122 |
+| start | 921 / 3308 | 1416 / 4236 | 2632 / 7098 | 6531 / 15006 |
+| wait | 902 / 1197 | 1676 / 2039 | 2596 / 4148 | 4945 / 9531 |
+| remove | 213 / 261 | 366 / 512 | 579 / 2262 | 660 / 6048 |
+| sandbox_run | 3393 / 5669 | 5607 / 7671 | 10200 / 13330 | 18516 / 26223 |
+| mark_running | 10 / 347 | 21 / 349 | 60 / 457 | 125 / 447 |
+| complete | 12 / 237 | 22 / 411 | 50 / 357 | 91 / 335 |
+| claim_sweep | 1 / 3 | 2 / 21 | 3 / 49 | 11 / 293 |
+| log_upload | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+`stop`, `drain`, `stdin`, `inspect` were 0–4 ms throughout (`stop` only runs on
+timeout/kill paths). `log_upload` is 0 because S3 is not configured on these
+nodes (the worker runs without a `LogSink`); log upload latency was not
+measured.
+
+### Interpretation
+
+The bottleneck is container lifecycle work under gVisor systrap on 2 saturated
+vCPUs per node, not queueing or Postgres: `mark_running`, `complete`,
+`claim_sweep`, `attach` and the HTTP side stay in the single-digit to low-tens
+of milliseconds, while `sandbox_run` dominates and accounts for essentially all
+of the per-job wall time. At concurrency 1 a trivial `sh -c true` job already
+costs 3.4 s: ~1.1 s container create, ~0.9 s start, ~0.9 s process wait, ~0.2 s
+remove, ~0.08 s image inspect. Increasing concurrency only adds CPU contention:
+per-job `sandbox_run` grows from 3.4 s (c=1) to 18.5 s (c=8) while aggregate
+throughput rises 0.44 → 0.61 → 0.68 → 0.65 jobs/s, so the knee is 4 per node
+(8 slots cluster-wide) where throughput saturates at ~0.68 jobs/s (≈0.34
+jobs/s/node), matching the 0.63 jobs/s seen in the k6 saturation run. Past the
+knee, extra slots only stretch create/start/wait (create p50 3.1 → 4.3 s, start
+2.6 → 6.5 s, wait 2.6 → 4.9 s) and raise p99 remove to 6 s; queue wait falls
+(c=1 p50 19 s → c=8 p50 0.8 s) simply because more slots pull work out of the
+queue immediately, not because capacity grew. Recommendation: keep
+`WORKER_CONCURRENCY=4` per node (the restored value); going higher buys no
+throughput on this hardware and doubles in-flight memory/CPU per job.
+
+Not measured: S3 log-upload latency (S3 disabled on the nodes), KVM-backed
+gVisor (hardware has no `/dev/kvm`), and per-node shares in the stage tables
+(the `job stages` log lines carry `worker_id` for that split).

@@ -316,6 +316,8 @@ Prometheus, prefix `sandbox_`, no tenant or job labels:
 - `sandbox_jobs_submitted_total{result="created|replayed|conflict|rejected"}`
 - `sandbox_jobs_claimed_total`
 - `sandbox_job_duration_seconds` (worker)
+- `sandbox_job_stage_duration_seconds{stage}` (worker; claim_sweep, mark_running,
+  sandbox_run, sandbox_* runner stages, log_upload, complete)
 - `sandbox_job_failures_total{failure_reason}`
 - `sandbox_leases_reclaimed_total{outcome="requeued|exhausted"}`
 

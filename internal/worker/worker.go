@@ -202,6 +202,27 @@ func (w *Worker) execute(parent context.Context, job store.ClaimedJob) {
 		w.metrics.duration.Observe(time.Since(started).Seconds())
 	}()
 
+	stageStart := started
+	stagesMs := map[string]int64{}
+	observe := func(name string, d time.Duration) {
+		stagesMs[name] = d.Milliseconds()
+		w.metrics.stages.WithLabelValues(name).Observe(d.Seconds())
+	}
+	lap := func(name string) {
+		now := time.Now()
+		observe(name, now.Sub(stageStart))
+		stageStart = now
+	}
+	report := func(status string) {
+		w.log.Info("job stages",
+			"job_id", job.ID,
+			"attempt", job.Attempts,
+			"worker_id", w.cfg.WorkerID,
+			"status", status,
+			"stage_ms", stagesMs,
+		)
+	}
+
 	workCtx := context.WithoutCancel(parent)
 
 	// Claim-path sweep: only this claim's stale attempts may die. Every other
@@ -213,16 +234,19 @@ func (w *Worker) execute(parent context.Context, job store.ClaimedJob) {
 		// its own container, and the next sweep retries.
 		w.log.Warn("claim-path sweep failed", "job_id", job.ID, "error", err)
 	}
+	lap("claim_sweep")
 
 	markCtx, cancelMark := w.storeContext(workCtx)
 	err := w.store.MarkRunning(markCtx, job.ID, w.cfg.WorkerID, job.Attempts)
 	cancelMark()
+	lap("mark_running")
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			w.log.Warn("claim lost before start", "job_id", job.ID, "attempt", job.Attempts)
 		} else {
 			w.log.Warn("mark job running failed", "job_id", job.ID, "error", err)
 		}
+		report("mark_failed")
 		return
 	}
 
@@ -232,6 +256,10 @@ func (w *Worker) execute(parent context.Context, job store.ClaimedJob) {
 	stopHeartbeat, heartbeatLost := w.startHeartbeat(workCtx, job, cancelRun)
 
 	result, _ := w.runner.Run(runCtx, specFor(job))
+	for name, d := range result.Stages {
+		observe("sandbox_"+name, d)
+	}
+	lap("sandbox_run")
 
 	// A lost lease cancels the run context. The attempt's result is worthless:
 	// the reclaim path owns the row now, so record nothing.
@@ -247,6 +275,7 @@ func (w *Worker) execute(parent context.Context, job store.ClaimedJob) {
 		stopHeartbeat()
 		w.log.Warn("lease lost during run; result discarded",
 			"job_id", job.ID, "attempt", job.Attempts)
+		report("lease_lost")
 		return
 	}
 
@@ -271,17 +300,20 @@ func (w *Worker) execute(parent context.Context, job store.ClaimedJob) {
 			completion.LogTruncated = result.Log.Truncated
 		}
 	}
+	lap("log_upload")
 
 	if lostLease() {
 		stopHeartbeat()
 		w.log.Warn("lease lost during log upload; result discarded",
 			"job_id", job.ID, "attempt", job.Attempts)
+		report("lease_lost")
 		return
 	}
 
 	completeCtx, cancelComplete := w.storeContext(workCtx)
 	err = w.store.CompleteJob(completeCtx, completion)
 	cancelComplete()
+	lap("complete")
 
 	// The heartbeat must outlive CompleteJob so a slow completion cannot let
 	// the lease lapse; it stops only now, after the guarded write returned.
@@ -291,10 +323,15 @@ func (w *Worker) execute(parent context.Context, job store.ClaimedJob) {
 	case errors.Is(err, store.ErrNotFound):
 		w.log.Warn("completion was a no-op; lease lost",
 			"job_id", job.ID, "attempt", job.Attempts)
+		report("lease_lost")
 	case err != nil:
 		w.log.Error("complete job failed", "job_id", job.ID, "error", err)
+		report("complete_failed")
 	case completion.FailureReason != nil:
 		w.metrics.failures.WithLabelValues(*completion.FailureReason).Inc()
+		report(completion.Status)
+	default:
+		report(completion.Status)
 	}
 }
 
