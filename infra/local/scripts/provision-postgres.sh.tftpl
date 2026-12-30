@@ -1,0 +1,19 @@
+set -euo pipefail
+KEY='${key_path}'
+HOST='${host}'
+HOST_KEY='${host_key}'
+TARGET='${user}@${host}'
+
+KH="$(mktemp)"
+SCRIPT="$(mktemp)"
+cleanup() {
+  rm -f "$KH" "$SCRIPT"
+}
+trap cleanup EXIT
+
+printf '%s %s\n' "$HOST" "$HOST_KEY" > "$KH"
+
+umask 077
+printf '%s\n' "$POSTGRES_SCRIPT" > "$SCRIPT"
+
+ssh -i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KH" -o IdentitiesOnly=yes "$TARGET" 'set -e; bash -s' < "$SCRIPT"

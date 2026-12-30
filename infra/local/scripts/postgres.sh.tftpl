@@ -6,13 +6,16 @@ IMAGE="${image}"
 VOLUME="${volume}"
 HOST_PORT="${host_port}"
 BIND_ADDR="${bind_addr}"
+DB_USER="${user}"
+DB_NAME="${db}"
+export POSTGRES_PASSWORD='${password}'
 
 run_postgres() {
   docker run -d --name "$CONTAINER" --restart unless-stopped \
     -p "$BIND_ADDR:$HOST_PORT:5432" \
-    -e POSTGRES_USER=sandbox \
-    -e POSTGRES_PASSWORD=sandbox \
-    -e POSTGRES_DB=sandbox \
+    -e POSTGRES_USER="$DB_USER" \
+    -e POSTGRES_PASSWORD \
+    -e POSTGRES_DB="$DB_NAME" \
     -v "$VOLUME:/var/lib/postgresql/data" \
     "$IMAGE" >/dev/null
 }
@@ -29,3 +32,18 @@ if docker ps -a --format '{{.Names}}' | grep -qx "$CONTAINER"; then
 else
   run_postgres
 fi
+
+for _ in $(seq 1 30); do
+  if docker exec "$CONTAINER" pg_isready -U "$DB_USER" -d "$DB_NAME" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+docker exec "$CONTAINER" pg_isready -U "$DB_USER" -d "$DB_NAME" >/dev/null
+
+# POSTGRES_PASSWORD only applies when initdb initializes a fresh volume, so an
+# existing volume keeps its old password. Reconcile the role password with the
+# variable every apply; the SQL goes over stdin so the secret stays out of argv.
+escaped_password="$${POSTGRES_PASSWORD//\'/\'\'}"
+printf "ALTER USER %s WITH PASSWORD '%s';\n" "$DB_USER" "$escaped_password" | \
+  docker exec -i "$CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -X -v ON_ERROR_STOP=1 >/dev/null

@@ -34,21 +34,47 @@ ssh node-2 'runsc --version && docker info --format "{{json .Runtimes}}"'
 
 ## 2. PostgreSQL 17 on node-1
 
-Start the pinned Postgres 17 container on node-1 with the database/user/password
-`sandbox` and the port published for node-2:
+Start the pinned Postgres 17 container on node-1. The `sandbox` user needs a
+strong password (at least 16 characters; never the legacy `sandbox` default).
+Supply it from your environment so it never lands in shell history or on the
+`docker run` argv, and publish the port only where node-2 can reach it — loopback
+when node-2 connects through an SSH relay, node-1's LAN IP only for direct LAN
+access:
 
 ```bash
-ssh node-1 'docker run -d --name sandbox-postgres --restart unless-stopped \
-  -p 5432:5432 \
-  -e POSTGRES_USER=sandbox \
-  -e POSTGRES_PASSWORD=sandbox \
-  -e POSTGRES_DB=sandbox \
-  -v sandbox-pgdata:/var/lib/postgresql/data \
-  postgres:17-alpine'
+read -rs -p 'Postgres password: ' POSTGRES_PASSWORD; echo
+printf '%s\n' "$POSTGRES_PASSWORD" | ssh node-1 'set -e
+  IFS= read -r POSTGRES_PASSWORD; export POSTGRES_PASSWORD
+  docker run -d --name sandbox-postgres --restart unless-stopped \
+    -p 127.0.0.1:5432:5432 \
+    -e POSTGRES_USER=sandbox \
+    -e POSTGRES_PASSWORD \
+    -e POSTGRES_DB=sandbox \
+    -v sandbox-pgdata:/var/lib/postgresql/data \
+    postgres:17-alpine'
+unset POSTGRES_PASSWORD
 ```
 
-`docker compose up -d postgres` from the repository on node-1 provides the same
-database, user, password, and published port if Compose is installed.
+The password travels over SSH stdin, and `-e POSTGRES_PASSWORD` (no `=value`)
+reads it from the remote shell's environment, so it never appears in `docker run`
+process arguments or the `ssh` command line. The
+`infra/local` Terraform module manages the same container from
+`TF_VAR_postgres_password` and reconciles the role password with `ALTER USER` on
+existing data volumes.
+
+If node-2 reaches Postgres over the LAN (directly or through the Mac SSH relay)
+and Postgres TLS is not enabled, restrict port 5432 at the network layer to the
+relay host / node-2, for example on node-1:
+
+```bash
+sudo ufw allow from <relay-or-node-2-ip> to any port 5432 proto tcp
+sudo ufw deny 5432/tcp
+```
+
+With `sslmode=disable` this firewall rule is the only thing protecting the
+cleartext session; see the TLS note in section 5. `docker compose up -d postgres`
+from the repository on node-1 is for local development only (it uses the
+throwaway `sandbox`/`sandbox` credentials) and must not be exposed on a LAN.
 
 ## 3. Build and install release artifacts
 
@@ -83,7 +109,7 @@ Apply the embedded migrations (`001_init`, `002_queued_not_started`,
 `003_next_run_at`) against node-1's Postgres:
 
 ```bash
-ssh node-1 'DATABASE_URL="postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable" \
+ssh node-1 'DATABASE_URL="postgres://sandbox:<postgres-password>@localhost:5432/sandbox?sslmode=disable" \
   /opt/sandbox/bin/migrate'
 ssh node-1 'docker exec -i sandbox-postgres psql -U sandbox -d sandbox -Atc \
   "select version from schema_migrations order by version"'
@@ -122,10 +148,11 @@ sudo install -m 0644 systemd/sandbox-api.service systemd/sandbox-worker.service 
   systemd/sandbox-reaper.service systemd/sandbox-reaper.timer /etc/systemd/system/
 ```
 
-node-1 `/etc/sandbox/env`:
+Use the same strong password in both `DATABASE_URL`s (percent-encode any URL
+reserved characters in the password). node-1 `/etc/sandbox/env`:
 
 ```dotenv
-DATABASE_URL=postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable
+DATABASE_URL=postgres://sandbox:<postgres-password>@localhost:5432/sandbox?sslmode=disable
 LISTEN_ADDR=:8080
 METRICS_ADDR=127.0.0.1:9090
 ALLOWED_IMAGE_PREFIXES=alpine
@@ -133,14 +160,27 @@ WORKER_ID=node1-worker
 WORKER_METRICS_ADDR=127.0.0.1:9091
 ```
 
-node-2 `/etc/sandbox/env` — point `DATABASE_URL` at node-1's LAN address:
+node-2 `/etc/sandbox/env` — point `DATABASE_URL` at the endpoint node-2 can
+reach: the relay's forwarded port (for example `192.168.1.19:15432`) while the
+Wi-Fi AP isolates clients, otherwise node-1's LAN address:
 
 ```dotenv
-DATABASE_URL=postgres://sandbox:sandbox@<node-1-lan-ip>:5432/sandbox?sslmode=disable
+DATABASE_URL=postgres://sandbox:<postgres-password>@<relay-or-node-1-lan-ip>:<port>/sandbox?sslmode=disable
 ALLOWED_IMAGE_PREFIXES=alpine
 WORKER_ID=node2-worker
 WORKER_METRICS_ADDR=127.0.0.1:9091
 ```
+
+**Database network exposure and TLS.** node-2's DSN travels the LAN in cleartext
+while `sslmode=disable`. Restrict port 5432 on node-1 (or on the relay host) to
+only the peer that needs it — for the Mac relay that is the Mac's LAN IP
+(`192.168.1.19`), for direct LAN access it is node-2 — with a `ufw` rule such as
+`sudo ufw allow from 192.168.1.19 to any port 5432 proto tcp && sudo ufw deny 5432/tcp`,
+or the nftables equivalent. Enabling TLS (`ssl=on` with a server certificate that
+carries a SAN for the host node-2 dials, the CA installed on node-2, and
+`sslmode=verify-full`) is recommended once the relay/firewall is in place; the
+`infra/local` module does not provision certificates yet, so it documents this as
+a follow-up rather than automating it.
 
 Optional values (`RATE_LIMIT_RPS`, `RATE_LIMIT_BURST`, `LEASE_TTL`,
 `HEARTBEAT_INTERVAL`, `RECLAIM_INTERVAL`, `SWEEP_INTERVAL`, `WORKER_CONCURRENCY`, and the

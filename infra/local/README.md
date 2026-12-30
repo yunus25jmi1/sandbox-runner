@@ -53,8 +53,9 @@ and local/remote provisioners, so no external Terraform providers are downloaded
 From `infra/local`:
 
 ```bash
-cp terraform.tfvars.example terraform.tfvars   # edit hosts / DB URLs
+cp terraform.tfvars.example terraform.tfvars   # edit hosts
 export TF_VAR_sudo_password='<sudo password>'  # or put it in the gitignored terraform.tfvars
+export TF_VAR_postgres_password='<16+ char password>'  # required; or put it in terraform.tfvars
 terraform init
 terraform validate
 terraform plan
@@ -66,6 +67,7 @@ Or from the repository root with the pinned Terraform image:
 ```bash
 cp infra/local/terraform.tfvars.example infra/local/terraform.tfvars
 export TF_VAR_sudo_password='<sudo password>'
+export TF_VAR_postgres_password='<16+ char password>'
 make tf-local-validate
 make tf-local-plan
 ```
@@ -79,11 +81,19 @@ uses `ON CONFLICT DO NOTHING`).
 - `terraform_data.postgres`: creates/runs the `sandbox-postgres` container on node-1
   with the `sandbox-pgdata` named volume and port 5432 bound to
   `postgres_bind_address` (loopback `127.0.0.1` by default, so only SSH-forwarded
-  clients reach it). If the container already exists with a different port
-  binding (for example the earlier `-p 5432:5432` 0.0.0.0 mapping), it is
-  recreated with the configured binding on the next apply while the
-  `sandbox-pgdata` volume is kept; otherwise a stopped container is started.
-  The volume is never deleted.
+  clients reach it). The required `postgres_password` variable (at least 16
+  characters, not the legacy `sandbox` default) is passed to `docker run` through
+  the environment (`-e POSTGRES_PASSWORD`), never on the docker/ssh argv, and the
+  role password is reconciled on every apply with `ALTER USER` because
+  `POSTGRES_PASSWORD` only takes effect when initdb initializes a fresh volume.
+  If the container already exists with a different port binding (for example the
+  earlier `-p 5432:5432` 0.0.0.0 mapping), it is recreated with the configured
+  binding on the next apply while the `sandbox-pgdata` volume is kept; otherwise a
+  stopped container is started. The volume is never deleted.
+- Both nodes' `DATABASE_URL` values are derived in Terraform from
+  `postgres_password` plus the `node_1_database_*` / `node_2_database_*` host and
+  port variables and `postgres_sslmode`; there are no separate URL variables to
+  drift out of sync with the container password.
 - `terraform_data.node["node-1"]` / `["node-2"]`: ensures the `sandbox` user, installs
   only changed binaries, writes `/etc/sandbox/env` only when changed, installs systemd
   units to `/usr/lib/systemd/system` (and removes stale copies from
@@ -101,7 +111,10 @@ does not restart healthy services.
 
 - State is local at `infra/local/terraform.tfstate` (gitignored via `*.tfstate*`).
 - `terraform.tfvars`, `.terraform/`, and plan files are gitignored. Never commit the
-  sudo password, API key, or a tfvars file.
+  sudo password, Postgres password, API key, or a tfvars file. Prefer
+  `TF_VAR_postgres_password` / `TF_VAR_sudo_password` over writing them to disk.
+- Both the password and the derived `DATABASE_URL`s are sensitive values stored in
+  the local state file and in each node's `/etc/sandbox/env` (mode `0600`).
 - Keep the state file private; treat it like any other operational state.
 - The node env (with `DATABASE_URL`) and sudo password are streamed over pinned SSH
   into `~/.sandbox-tf` (mode 0700, files 0600) and removed by a remote `trap` on
@@ -115,10 +128,32 @@ does not restart healthy services.
 ## Known caveats
 
 - **Relay endpoint**: while the Wi-Fi AP isolates clients, node-2's `DATABASE_URL`
-  points at the Mac SSH relay (`192.168.1.19:15432`). It is a variable, not hardcoded;
-  switch it to node-1's LAN address once client isolation is disabled, and set
+  points at the Mac SSH relay (`192.168.1.19:15432`). The host/port are variables
+  (`node_2_database_host` / `node_2_database_port`), not hardcoded; switch them to
+  node-1's LAN address and port 5432 once client isolation is disabled, and set
   `postgres_bind_address` to node-1's LAN IP at the same time (the loopback default
   only accepts the SSH relay).
+- **LAN exposure**: a relayed or LAN-bound setup carries database traffic over the
+  LAN with `sslmode=disable`. Restrict port 5432 at the network layer so only the
+  relay host (the Mac's IP) — or node-2 when it connects directly — can reach it,
+  for example on node-1:
+
+  ```bash
+  sudo ufw allow from 192.168.1.19 to any port 5432 proto tcp
+  sudo ufw deny 5432/tcp
+  ```
+
+  The equivalent nftables rule is
+  `nft add rule inet filter input tcp dport 5432 ip saddr != 192.168.1.19 drop`
+  (adjust to your firewall table/chain). A strong `postgres_password` is required
+  by validation; do not reuse the legacy `sandbox` password.
+- **Postgres TLS**: this module does not provision certificates, so the DSNs keep
+  `sslmode=disable`. To enable TLS, put `server.crt`/`server.key` (with a SAN for
+  the host node-2 dials) on node-1, start Postgres with `ssl=on` plus the cert
+  paths (`command: -c ssl=on -c ssl_cert_file=... -c ssl_key_file=...`), install
+  the CA on node-2, and set `postgres_sslmode = "verify-full"` with a hostname in
+  `node_2_database_host` that matches the certificate. Until then, rely on the
+  firewall restriction above.
 - **Existing drop-ins**: files under `/etc/systemd/system/*.service.d/` (for example
   node-1's `sandbox-worker.service.d/concurrency.conf` with `WORKER_CONCURRENCY=4`)
   are not managed or removed.

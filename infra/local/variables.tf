@@ -54,17 +54,54 @@ variable "node_2_user" {
   default     = "yunus"
 }
 
-variable "node_1_database_url" {
-  description = "DATABASE_URL for node-1 services and the migration runner."
+variable "postgres_password" {
+  description = "Password for the PostgreSQL sandbox role on node-1. Required: supply via TF_VAR_postgres_password or a gitignored terraform.tfvars. Must be at least 16 characters and must not be the legacy default \"sandbox\"."
   type        = string
   sensitive   = true
-  default     = "postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable"
+
+  validation {
+    condition = (
+      length(var.postgres_password) >= 16 &&
+      var.postgres_password != "sandbox" &&
+      can(regex("^[^\\s'\\\\]+$", var.postgres_password))
+    )
+    error_message = "postgres_password must be at least 16 characters, must not be the legacy default \"sandbox\", and must not contain whitespace, single quotes, or backslashes."
+  }
 }
 
-variable "node_2_database_url" {
-  description = "DATABASE_URL for node-2's worker. Set this to the relay endpoint when the LAN AP isolates clients."
+variable "node_1_database_host" {
+  description = "PostgreSQL host node-1's services connect to. The loopback default matches the container's loopback-only port publish."
   type        = string
-  sensitive   = true
+  default     = "127.0.0.1"
+}
+
+variable "node_1_database_port" {
+  description = "PostgreSQL port node-1's services connect to."
+  type        = number
+  default     = 5432
+}
+
+variable "node_2_database_host" {
+  description = "PostgreSQL host node-2's worker connects to. Defaults to the Mac SSH relay because the Wi-Fi AP isolates clients; switch to node-1's LAN IP when direct LAN routing is available."
+  type        = string
+  default     = "192.168.1.19"
+}
+
+variable "node_2_database_port" {
+  description = "PostgreSQL port node-2's worker connects to. Defaults to the Mac SSH relay's forwarded port."
+  type        = number
+  default     = 15432
+}
+
+variable "postgres_sslmode" {
+  description = "libpq sslmode for both nodes' DATABASE_URL. Stays \"disable\" because this module does not provision Postgres TLS certificates; see infra/local/README.md before raising it."
+  type        = string
+  default     = "disable"
+
+  validation {
+    condition     = contains(["disable", "allow", "prefer", "require", "verify-ca", "verify-full"], var.postgres_sslmode)
+    error_message = "postgres_sslmode must be a libpq sslmode: disable, allow, prefer, require, verify-ca, or verify-full."
+  }
 }
 
 variable "node_1_worker_id" {
