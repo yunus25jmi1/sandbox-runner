@@ -6,9 +6,8 @@
 # Optional env:
 #   S3_BUCKET (default sandbox-artifacts)
 #   MC_ENV_FILE (mode-600 file with the three S3 vars; if unset, a temp file is used)
-#   SSH_CONFIG (ssh config with sandbox-api, sandbox-arm1, sandbox-arm2)
-#   API_HOST (default sandbox-api), ARM1_HOST (default sandbox-arm1),
-#   ARM2_HOST (default sandbox-arm2)
+#   SSH_CONFIG (ssh config with api, arm1, arm2)
+#   API_HOST (default api), ARM1_HOST (default arm1), ARM2_HOST (default arm2)
 #
 # Never prints secrets or PAR URLs. PAR URLs go to mode-600 dist/pars.env
 # and only that path is printed.
@@ -20,9 +19,9 @@ S3_BUCKET="${S3_BUCKET:-sandbox-artifacts}"
 MC_IMAGE="bitnamilegacy/minio:2025.7.23-debian-12-r5"
 TF_IMAGE="hashicorp/terraform:1.9.8"
 
-API_HOST="${API_HOST:-sandbox-api}"
-ARM1_HOST="${ARM1_HOST:-sandbox-arm1}"
-ARM2_HOST="${ARM2_HOST:-sandbox-arm2}"
+API_HOST="${API_HOST:-api}"
+ARM1_HOST="${ARM1_HOST:-arm1}"
+ARM2_HOST="${ARM2_HOST:-arm2}"
 
 : "${S3_ENDPOINT:?S3_ENDPOINT is required}"
 : "${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}"
@@ -35,16 +34,16 @@ for f in api-linux-amd64 worker-linux-arm64 migrate-linux-arm64 SHA256SUMS; do
   fi
 done
 
-SSH_ARGS=()
-if [[ -n "${SSH_CONFIG:-}" ]]; then
-  SSH_ARGS=(-F "$SSH_CONFIG")
-fi
-
 remote() {
   local host="$1"
   shift
-  # shellcheck disable=SC2029 # the caller passes an already-built remote command
-  ssh "${SSH_ARGS[@]}" "$host" "$@"
+  if [[ -n "${SSH_CONFIG:-}" ]]; then
+    # shellcheck disable=SC2029 # the caller passes an already-built remote command
+    ssh -F "$SSH_CONFIG" "$host" "$@"
+  else
+    # shellcheck disable=SC2029 # the caller passes an already-built remote command
+    ssh "$host" "$@"
+  fi
 }
 
 sha_for() {

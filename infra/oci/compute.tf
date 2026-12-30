@@ -1,6 +1,6 @@
 # Three private VMs: one AMD micro for the API, two ARM A1.Flex 1 OCPU / 6 GB
-# for the workers (ARM-1 also runs PostgreSQL 17). Each has a 47 GB boot
-# volume: 141 GB total, under the 200 GB Always Free cap.
+# for the workers (ARM-1 also runs PostgreSQL 17). Each has a 50 GB boot
+# volume: 150 GB total, under the 200 GB Always Free cap.
 # Private IPs are fixed so cloud-init can write peer addresses.
 
 data "oci_identity_availability_domains" "ads" {
@@ -52,7 +52,7 @@ resource "oci_core_instance" "api" {
   source_details {
     source_type             = "image"
     source_id               = data.oci_core_images.ubuntu_amd64.images[0].id
-    boot_volume_size_in_gbs = "47"
+    boot_volume_size_in_gbs = "50"
   }
 
   create_vnic_details {
@@ -83,7 +83,7 @@ resource "oci_core_instance" "arm1" {
   source_details {
     source_type             = "image"
     source_id               = data.oci_core_images.ubuntu_arm64.images[0].id
-    boot_volume_size_in_gbs = "47"
+    boot_volume_size_in_gbs = "50"
   }
 
   create_vnic_details {
@@ -117,7 +117,7 @@ resource "oci_core_instance" "arm2" {
   source_details {
     source_type             = "image"
     source_id               = data.oci_core_images.ubuntu_arm64.images[0].id
-    boot_volume_size_in_gbs = "47"
+    boot_volume_size_in_gbs = "50"
   }
 
   create_vnic_details {

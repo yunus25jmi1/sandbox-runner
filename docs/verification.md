@@ -1808,3 +1808,74 @@ expected, so the M2-T5 OOM proof holds under `runsc` on this local run.
 Not exercised / still open: Terraform apply on OCI, seed on ARM-1, cross-VM
 failover on the ARM workers, rendered user-data placeholder check, and the
 1,000-iteration k6 benchmark on the ARM workers.
+
+## M3-T6 preflight — script fixes and credential-free checks
+
+Date: 2026-12-30. Scope: `scripts/deploy.sh`, `scripts/failover.sh`,
+`Makefile`, `docs/verification.md`. The cloud run (Terraform apply, deploy,
+seed on ARM-1, cross-VM failover, 1,000-iteration k6 benchmark) still requires
+OCI credentials and explicit apply approval; nothing below touches OCI.
+
+Fixes:
+
+- `deploy.sh` and `failover.sh` expanded an empty `SSH_ARGS` array under
+  `set -u`, which aborts on macOS Bash 3.2 (`SSH_ARGS[@]: unbound variable`)
+  whenever `SSH_CONFIG` is unset. Both now branch between `ssh -F "$SSH_CONFIG"`
+  and plain `ssh`, matching `seed.sh`.
+- `deploy.sh` default SSH hosts now match the repository convention
+  (`API_HOST=api`, `ARM1_HOST=arm1`, `ARM2_HOST=arm2`), the same as `seed.sh`,
+  `failover.sh`, and the README examples.
+- `make tf-plan` now passes `-detailed-exitcode` so the M3-T7 drift gate
+  (`0` = no drift, `2` = changes present) works as written in `docs/plan.md`.
+- `failover.sh` now reads `HostConfig.Runtime` of the attempt-1 orphan on ARM-2
+  before unmasking and fails unless it is `runsc`, printing the observed value
+  for the M3-T6 pass criterion.
+- `compute.tf` boot volumes are 50 GB instead of 47 GB: OCI requires an
+  explicit custom boot volume on a Linux platform image to be at least max(image
+  default, 50 GB). Total 150 GB stays under the 200 GB Always Free cap.
+- Makefile `TF_RUN` passes `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
+  into the Terraform container when exported, so `make tf-init`/`tf-plan`/
+  `tf-apply` can reach the S3-compatible state backend (only `deploy.sh` did
+  before). The OCI PEM path in `terraform.tfvars` must still be visible inside
+  the container: either place it under `infra/oci/` (mounted at `/work`) or
+  override `TF_RUN` with `-v "$HOME/.oci:/oci:ro"` and point the var at
+  `/oci/<key>.pem`.
+
+Verify commands and observed results:
+
+```bash
+bash -n scripts/*.sh
+docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.10.0 \
+  scripts/seed.sh scripts/deploy.sh scripts/failover.sh
+make tf-fmt
+make tf-validate
+docker run --rm -v "$PWD/bench/k6:/scripts" grafana/k6:0.54.0 inspect \
+  -e BASE_URL=https://example.com -e API_KEY=xxxxxxxxxxxxxxxx /scripts/jobs.js
+```
+
+- `bash -n`: exit 0, no output.
+- shellcheck v0.10.0 on the three scripts: exit 0, no findings (including the
+  new orphan-runtime block in `failover.sh`).
+- `make tf-fmt`: exit 0; `make tf-validate`: `Success! The configuration is
+  valid.` for root and bootstrap.
+- `k6 inspect`: exit 0; scenario `jobs` is `constant-arrival-rate`, `rate: 8`,
+  `duration: 2m5s`, thresholds `iterations count==1000`.
+- Before the fix, `API_URL=... API_KEY=... IMAGE=alpine ./scripts/failover.sh`
+  aborted at `line 41: SSH_ARGS[@]: unbound variable`; after the fix it reaches
+  the first `ssh arm1` call.
+- `DATABASE_URL` against a temporary PostgreSQL 17 container, `go run
+  ./cmd/migrate`: applied `001_init`, `002_queued_not_started`,
+  `003_next_run_at`.
+- `scripts/seed.sh` with an ssh/sudo/psql shim into that temp DB: first run
+  `INSERT 0 1` for tenant and key, stored hash equals local SHA-256 of the
+  test key, key absent from output; rerun `INSERT 0 0` twice; deleting
+  `003_next_run_at` from `schema_migrations` made it exit 1 with `seed
+  aborted: schema_migrations is missing: 003_next_run_at`. Temp container was
+  removed afterwards.
+- `curl -I` on the pinned gVisor release
+  (`storage.googleapis.com/gvisor/releases/release/20260817.0/aarch64/runsc.sha512`):
+  HTTP 200.
+
+Not run: `make tf-init`, `make tf-plan`, `make tf-apply`, `scripts/deploy.sh`,
+`scripts/failover.sh` on VMs, `make bench` against the LB — all need OCI
+credentials, apply approval, and live ARM hosts.
