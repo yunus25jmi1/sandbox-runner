@@ -7,8 +7,9 @@ TF_IMAGE ?= hashicorp/terraform:1.9.8@sha256:18f9986038bbaf02cf49db9c09261c77816
 TF_KEY_DIR ?= $(HOME)/.oci
 TF_KEY_MOUNT = $(if $(wildcard $(TF_KEY_DIR)),-v "$(TF_KEY_DIR):/oci:ro",)
 TF_RUN = docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -v "$$(pwd)/infra/oci:/work" $(TF_KEY_MOUNT) -w /work
+TF_LOCAL_RUN = docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -e TF_VAR_sudo_password -v "$$(pwd):/work" -w /work/infra/local
 
-.PHONY: up down reset migrate seed db-check build test lint integration tf-fmt tf-init tf-validate tf-plan tf-apply release bench
+.PHONY: up down reset migrate seed db-check build test lint integration tf-fmt tf-init tf-validate tf-plan tf-apply tf-local-validate tf-local-plan release bench
 
 up:
 	docker compose up -d --wait postgres
@@ -62,6 +63,12 @@ tf-validate:
 
 tf-plan:
 	$(TF_RUN) $(TF_IMAGE) plan -detailed-exitcode -var-file=terraform.tfvars -input=false
+
+tf-local-validate:
+	$(TF_LOCAL_RUN) --entrypoint sh $(TF_IMAGE) -c 'set -e; terraform init -backend=false -reconfigure -input=false >/dev/null; terraform fmt -check -recursive; terraform validate'
+
+tf-local-plan:
+	$(TF_LOCAL_RUN) $(TF_IMAGE) plan -var-file=terraform.tfvars -input=false
 
 # Apply needs explicit human approval and a reviewed plan.
 tf-apply:

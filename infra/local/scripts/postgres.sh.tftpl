@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONTAINER="${container}"
+IMAGE="${image}"
+VOLUME="${volume}"
+HOST_PORT="${host_port}"
+
+if docker ps -a --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+  if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER")" != "true" ]; then
+    docker start "$CONTAINER" >/dev/null
+  fi
+else
+  docker run -d --name "$CONTAINER" --restart unless-stopped \
+    -p "$HOST_PORT:5432" \
+    -e POSTGRES_USER=sandbox \
+    -e POSTGRES_PASSWORD=sandbox \
+    -e POSTGRES_DB=sandbox \
+    -v "$VOLUME:/var/lib/postgresql/data" \
+    "$IMAGE" >/dev/null
+fi

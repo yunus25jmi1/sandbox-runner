@@ -1,0 +1,7 @@
+set -euo pipefail
+KEY='${key_path}'
+TARGET='${user}@${host}'
+ssh -i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes "$TARGET" 'rm -rf /tmp/sandbox-tf-bin && mkdir -p /tmp/sandbox-tf-bin'
+%{ for name in binaries ~}
+scp -q -i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes '${sources[name]}' "$TARGET:/tmp/sandbox-tf-bin/${name}"
+%{ endfor ~}
