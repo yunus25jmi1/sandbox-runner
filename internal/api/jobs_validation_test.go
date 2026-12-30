@@ -126,3 +126,50 @@ func TestSubmitValidSpecialEnvAndStdin(t *testing.T) {
 		t.Fatalf("status = %d, want 201; body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestSubmitRejectsDuplicateJSONKeys rejects repeated keys at any nesting depth
+// instead of letting encoding/json apply the last value silently.
+func TestSubmitRejectsDuplicateJSONKeys(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		wantStatus int
+	}{
+		{
+			name:       "duplicate top-level key",
+			body:       fmt.Sprintf(`{"image":%q,"image":%q}`, imageAlpine, imageGit),
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name:       "duplicate nested env key",
+			body:       fmt.Sprintf(`{"image":%q,"env":{"K":"a","K":"b"}}`, imageAlpine),
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name:       "distinct keys accepted",
+			body:       fmt.Sprintf(`{"image":%q,"env":{"K1":"a","K2":"b"}}`, imageAlpine),
+			wantStatus: http.StatusCreated,
+		},
+	}
+
+	f := newFixture(t)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			idemKey := "dup-" + strings.ReplaceAll(tc.name, " ", "-")
+			rec := f.submit(t, idemKey, tc.body)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantStatus != http.StatusUnprocessableEntity {
+				return
+			}
+			env := decodeError(t, rec)
+			if env.Error.Code != "validation_failed" {
+				t.Errorf("code = %q, want validation_failed", env.Error.Code)
+			}
+			if !env.hasField("body") {
+				t.Errorf("details = %+v, want field body", env.Error.Details)
+			}
+		})
+	}
+}

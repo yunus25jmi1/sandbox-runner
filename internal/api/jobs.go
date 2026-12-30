@@ -182,7 +182,21 @@ func (s *Server) submitJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body := http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	dec := json.NewDecoder(body)
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		reject()
+		s.writeDecodeError(w, err)
+		return
+	}
+	if hasDuplicateJSONKey(raw) {
+		reject()
+		writeValidationError(w, []fieldDetail{{
+			Field: "body",
+			Issue: "body contains a duplicate object key",
+		}})
+		return
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
 	var req submitRequest
@@ -284,6 +298,59 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, newJobResponse(job))
+}
+
+var errDuplicateJSONKey = errors.New("duplicate JSON object key")
+
+// hasDuplicateJSONKey walks the token stream of the raw body and reports
+// whether any JSON object repeats a key. Malformed JSON is left to the
+// decoder so its existing error messages stay unchanged.
+func hasDuplicateJSONKey(data []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	return errors.Is(scanJSONValue(dec), errDuplicateJSONKey)
+}
+
+func scanJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]struct{}{}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return errors.New("object key is not a string")
+			}
+			if _, dup := seen[key]; dup {
+				return errDuplicateJSONKey
+			}
+			seen[key] = struct{}{}
+			if err := scanJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
+	case '[':
+		for dec.More() {
+			if err := scanJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
+	}
+	return nil
 }
 
 func (s *Server) writeDecodeError(w http.ResponseWriter, err error) {
