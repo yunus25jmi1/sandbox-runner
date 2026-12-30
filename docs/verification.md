@@ -1833,6 +1833,13 @@ Fixes:
 - `compute.tf` boot volumes are 50 GB instead of 47 GB: OCI requires an
   explicit custom boot volume on a Linux platform image to be at least max(image
   default, 50 GB). Total 150 GB stays under the 200 GB Always Free cap.
+- Makefile `TF_RUN` passes `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
+  into the Terraform container when exported, so `make tf-init`/`tf-plan`/
+  `tf-apply` can reach the S3-compatible state backend (only `deploy.sh` did
+  before). The OCI PEM path in `terraform.tfvars` must still be visible inside
+  the container: either place it under `infra/oci/` (mounted at `/work`) or
+  override `TF_RUN` with `-v "$HOME/.oci:/oci:ro"` and point the var at
+  `/oci/<key>.pem`.
 
 Verify commands and observed results:
 
