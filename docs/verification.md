@@ -1827,6 +1827,12 @@ Fixes:
   `failover.sh`, and the README examples.
 - `make tf-plan` now passes `-detailed-exitcode` so the M3-T7 drift gate
   (`0` = no drift, `2` = changes present) works as written in `docs/plan.md`.
+- `failover.sh` now reads `HostConfig.Runtime` of the attempt-1 orphan on ARM-2
+  before unmasking and fails unless it is `runsc`, printing the observed value
+  for the M3-T6 pass criterion.
+- `compute.tf` boot volumes are 50 GB instead of 47 GB: OCI requires an
+  explicit custom boot volume on a Linux platform image to be at least max(image
+  default, 50 GB). Total 150 GB stays under the 200 GB Always Free cap.
 
 Verify commands and observed results:
 
@@ -1841,7 +1847,8 @@ docker run --rm -v "$PWD/bench/k6:/scripts" grafana/k6:0.54.0 inspect \
 ```
 
 - `bash -n`: exit 0, no output.
-- shellcheck v0.10.0 on the three scripts: exit 0, no findings.
+- shellcheck v0.10.0 on the three scripts: exit 0, no findings (including the
+  new orphan-runtime block in `failover.sh`).
 - `make tf-fmt`: exit 0; `make tf-validate`: `Success! The configuration is
   valid.` for root and bootstrap.
 - `k6 inspect`: exit 0; scenario `jobs` is `constant-arrival-rate`, `rate: 8`,

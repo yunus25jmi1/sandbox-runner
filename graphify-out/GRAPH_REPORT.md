@@ -1,7 +1,7 @@
 # Graph Report - sandbox-runner  (2026-12-30)
 
 ## Corpus Check
-- 141 files · ~124,534 words
+- 141 files · ~124,676 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 12 file(s) not represented in the graph (top: .example 4, (none) 4, .service 3)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `ee764de4`
+- Built from commit: `b7371def`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -81,8 +81,8 @@
 ## God Nodes (most connected - your core abstractions)
 1. `NewDB()` - 49 edges
 2. `Store` - 29 edges
-3. `SeedTenant()` - 26 edges
-4. `SeedJobs()` - 26 edges
+3. `SeedJobs()` - 26 edges
+4. `SeedTenant()` - 26 edges
 5. `Server` - 25 edges
 6. `newFixture()` - 23 edges
 7. `newTestWorker()` - 20 edges
@@ -91,14 +91,14 @@
 10. `newFakeRunner()` - 17 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `3. Isolation` --references--> `NewRunner()`  [INFERRED]
-  docs/architecture.md → internal/sandbox/runner.go
-- `3. Isolation` --references--> `RequireRuntime()`  [INFERRED]
-  docs/architecture.md → internal/sandbox/runtime.go
 - `1. Queue choice: PostgreSQL `FOR UPDATE SKIP LOCKED`` --references--> `BenchmarkClaimJobs()`  [INFERRED]
   docs/architecture.md → internal/store/bench_test.go
 - `1. Queue choice: PostgreSQL `FOR UPDATE SKIP LOCKED`` --references--> `SeedJobs()`  [INFERRED]
   docs/architecture.md → internal/testutil/db.go
+- `3. Isolation` --references--> `NewRunner()`  [INFERRED]
+  docs/architecture.md → internal/sandbox/runner.go
+- `3. Isolation` --references--> `RequireRuntime()`  [INFERRED]
+  docs/architecture.md → internal/sandbox/runtime.go
 - `Docker job isolation flags` --semantically_similar_to--> `Sandbox isolation contract (network none, read-only rootfs, cap-drop ALL, ...)`  [INFERRED] [semantically similar]
   AGENTS.md → docs/spec.md
 
@@ -315,7 +315,7 @@ Cohesion: 0.50
 Nodes (3): LC_ALL, remote(), seed.sh script
 
 ## Knowledge Gaps
-- **64 isolated node(s):** `sandbox-runner`, `LC_ALL`, `DEBIAN_FRONTEND`, `Docker job isolation flags`, `Isolation contract summary and residual kernel risk` (+59 more)
+- **64 isolated node(s):** `LC_ALL`, `DEBIAN_FRONTEND`, `sandbox-runner`, `Docker job isolation flags`, `Isolation contract summary and residual kernel risk` (+59 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 230 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **21 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -324,7 +324,7 @@ _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `sandbox-runner — Architecture` connect `sandbox-runner — Architecture` to `worker_test.go`, `TestWorkerSIGKILLLeaseFailover`?**
   _High betweenness centrality (0.030) - this node is a cross-community bridge._
-- **What connects `sandbox-runner`, `LC_ALL`, `DEBIAN_FRONTEND` to the rest of the system?**
+- **What connects `LC_ALL`, `DEBIAN_FRONTEND`, `sandbox-runner` to the rest of the system?**
   _64 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `helpers_test.go` be split into smaller, more focused modules?**
   _Cohesion score 0.14304123711340205 - nodes in this community are weakly interconnected._

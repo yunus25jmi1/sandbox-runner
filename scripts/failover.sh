@@ -236,12 +236,24 @@ if [[ "$attempt2_worker" == "$attempt1_worker" ]]; then
 fi
 echo "attempt 2 succeeded on ARM-1: worker_id=$attempt2_worker exit_code=$final_exit (ARM-2 was $(arm2_state))"
 
-# 7. Before unmasking, the attempt-1 orphan must still be on ARM-2.
+# 7. Before unmasking, the attempt-1 orphan must still be on ARM-2 and it must
+#    be on the gVisor runtime path.
 if [[ "$(arm2_container_count)" == "0" ]]; then
   echo "attempt-1 orphan vanished from ARM-2 before unmask" >&2
   exit 1
 fi
-echo "attempt-1 orphan still present on ARM-2 before unmask"
+orphan_runtime="$(remote "$ARM2_HOST" bash -s <<EOF
+set -eu
+cid="\$(sudo docker ps -aq --filter 'label=app=sandbox-runner' --filter 'label=sandbox.job_id=$JOB_ID' --filter 'label=sandbox.attempt=1' | head -n 1)"
+[ -n "\$cid" ]
+sudo docker inspect --format '{{.HostConfig.Runtime}}' "\$cid"
+EOF
+)"
+if [[ "$orphan_runtime" != "runsc" ]]; then
+  echo "attempt-1 orphan on ARM-2 runs under '$orphan_runtime', want runsc" >&2
+  exit 1
+fi
+echo "attempt-1 orphan still present on ARM-2 (runtime=$orphan_runtime) before unmask"
 
 # 8. Unmask and start ARM-2; both daemons must end with zero containers.
 echo "==> unmask and start ARM-2 worker"
