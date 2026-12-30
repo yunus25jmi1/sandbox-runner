@@ -7,7 +7,7 @@ Bastion for operator SSH. No private VM has a public IP.
 ## Prerequisites
 
 - OCI API key and `~/.oci/config`-style values for the operator user.
-- Terraform `1.9.8` is used through Docker (`hashicorp/terraform:1.9.8`); no
+- Terraform `1.9.8` is used through Docker (`hashicorp/terraform:1.9.8@sha256:18f9986038bbaf02cf49db9c09261c778161c51dcc7fb7e355ae8938459428cd`); no
   local install is needed.
 - The `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables for
   the Object Storage S3-compatible API (the customer secret key pair).
@@ -27,7 +27,7 @@ $EDITOR infra/oci/bootstrap/terraform.tfvars
 
 TF="docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp \
   -v $PWD/infra/oci/bootstrap:/work -v $HOME/.oci:/oci:ro \
-  -w /work hashicorp/terraform:1.9.8"
+  -w /work hashicorp/terraform:1.9.8@sha256:18f9986038bbaf02cf49db9c09261c778161c51dcc7fb7e355ae8938459428cd"
 $TF init
 $TF plan
 $TF apply

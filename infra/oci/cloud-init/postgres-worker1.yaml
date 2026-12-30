@@ -49,7 +49,17 @@ write_files:
       cfg="$(mktemp)"
       trap 'rm -f "$tmp" "$cfg"' EXIT
       chmod 0600 "$cfg"
-      url="$(printf '%s' "$url" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+      case "$url" in
+        https://*) ;;
+        *)
+          echo "sandbox-fetch: URL must be https" >&2
+          exit 1
+          ;;
+      esac
+      if [ -n "$(printf '%s' "$url" | LC_ALL=C tr -d 'A-Za-z0-9._~:/?#@!$&()*+,;=%-')" ]; then
+        echo "sandbox-fetch: URL contains unsafe characters" >&2
+        exit 1
+      fi
       printf 'url = "%s"\n' "$url" > "$cfg"
       curl -fsSL --config "$cfg" -o "$tmp"
       echo "$want  $tmp" | sha256sum -c -
@@ -65,9 +75,11 @@ write_files:
       base="https://storage.googleapis.com/gvisor/releases/release/$version/aarch64"
       tmp="$(mktemp -d)"
       trap 'rm -rf "$tmp"' EXIT
+      # Pinned SHA-512 of the official runsc 20260817.0 aarch64 binary, so the
+      # checksum is not trusted solely from the same origin as the download.
+      sha512=6394fd161a4af0dc9a2c29f75c3016d05275a55744f124e12023fa7666a9f161c68d6ce3803ad49205c6a7b5bee0ad2ccf48edff340db344fdafec678c788aa4
       curl -fsSL "$base/runsc" -o "$tmp/runsc"
-      curl -fsSL "$base/runsc.sha512" -o "$tmp/runsc.sha512"
-      (cd "$tmp" && sha512sum -c runsc.sha512)
+      echo "$sha512  $tmp/runsc" | sha512sum -c -
       install -m 0755 "$tmp/runsc" /usr/local/bin/runsc
       runsc install
       systemctl restart docker
@@ -124,6 +136,22 @@ write_files:
       NoNewPrivileges=yes
       ProtectSystem=strict
       ProtectHome=yes
+      PrivateTmp=yes
+      PrivateDevices=yes
+      ProtectKernelTunables=yes
+      ProtectKernelModules=yes
+      ProtectKernelLogs=yes
+      ProtectControlGroups=yes
+      ProtectClock=yes
+      ProtectHostname=yes
+      RestrictSUIDSGID=yes
+      RestrictNamespaces=yes
+      RestrictRealtime=yes
+      LockPersonality=yes
+      SystemCallArchitectures=native
+      SystemCallFilter=@system-service
+      SystemCallErrorNumber=EPERM
+      UMask=0077
 
       [Install]
       WantedBy=multi-user.target
@@ -145,6 +173,22 @@ write_files:
       NoNewPrivileges=yes
       ProtectSystem=strict
       ProtectHome=yes
+      PrivateTmp=yes
+      PrivateDevices=yes
+      ProtectKernelTunables=yes
+      ProtectKernelModules=yes
+      ProtectKernelLogs=yes
+      ProtectControlGroups=yes
+      ProtectClock=yes
+      ProtectHostname=yes
+      RestrictSUIDSGID=yes
+      RestrictNamespaces=yes
+      RestrictRealtime=yes
+      LockPersonality=yes
+      SystemCallArchitectures=native
+      SystemCallFilter=@system-service
+      SystemCallErrorNumber=EPERM
+      UMask=0077
 
   - path: /etc/systemd/system/sandbox-reaper.timer
     owner: root:root

@@ -16,8 +16,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$REPO_ROOT/dist"
 S3_BUCKET="${S3_BUCKET:-sandbox-artifacts}"
-MC_IMAGE="bitnamilegacy/minio:2025.7.23-debian-12-r5"
-TF_IMAGE="hashicorp/terraform:1.9.8"
+MC_IMAGE="bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20"
+TF_IMAGE="hashicorp/terraform:1.9.8@sha256:18f9986038bbaf02cf49db9c09261c778161c51dcc7fb7e355ae8938459428cd"
 
 API_HOST="${API_HOST:-api}"
 ARM1_HOST="${ARM1_HOST:-arm1}"
@@ -50,10 +50,14 @@ sha_for() {
   awk -v f="$1" '$2 == f { print $1 }' "$DIST/SHA256SUMS"
 }
 
+# Docker passes environment variables by name only, so the secret never
+# appears on the docker process argv.
+export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY"
+export AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY"
+
 tf_run() {
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-    -e AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" \
-    -e AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
+    -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
     -v "$REPO_ROOT/infra/oci:/work" -w /work "$TF_IMAGE" "$@"
 }
 

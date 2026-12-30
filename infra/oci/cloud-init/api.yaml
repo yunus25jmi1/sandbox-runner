@@ -39,7 +39,17 @@ write_files:
       cfg="$(mktemp)"
       trap 'rm -f "$tmp" "$cfg"' EXIT
       chmod 0600 "$cfg"
-      url="$(printf '%s' "$url" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+      case "$url" in
+        https://*) ;;
+        *)
+          echo "sandbox-fetch: URL must be https" >&2
+          exit 1
+          ;;
+      esac
+      if [ -n "$(printf '%s' "$url" | LC_ALL=C tr -d 'A-Za-z0-9._~:/?#@!$&()*+,;=%-')" ]; then
+        echo "sandbox-fetch: URL contains unsafe characters" >&2
+        exit 1
+      fi
       printf 'url = "%s"\n' "$url" > "$cfg"
       curl -fsSL --config "$cfg" -o "$tmp"
       echo "$want  $tmp" | sha256sum -c -
@@ -65,10 +75,25 @@ write_files:
       NoNewPrivileges=yes
       ProtectSystem=strict
       ProtectHome=yes
+      PrivateTmp=yes
+      PrivateDevices=yes
+      ProtectKernelTunables=yes
+      ProtectKernelModules=yes
+      ProtectKernelLogs=yes
+      ProtectControlGroups=yes
+      ProtectClock=yes
+      ProtectHostname=yes
+      RestrictSUIDSGID=yes
+      RestrictNamespaces=yes
+      RestrictRealtime=yes
+      LockPersonality=yes
+      SystemCallArchitectures=native
+      SystemCallFilter=@system-service
+      SystemCallErrorNumber=EPERM
+      UMask=0077
 
       [Install]
       WantedBy=multi-user.target
-
 runcmd:
   - useradd --system --create-home --home-dir /opt/sandbox --shell /usr/sbin/nologin sandbox
   - install -d -m 0755 -o root -g root /opt/sandbox/bin

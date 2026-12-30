@@ -9,9 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Authenticate resolves a raw API key to its tenant. Unknown, empty, and
-// revoked keys all return ErrUnauthorized.
+// Authenticate resolves a raw API key to its tenant. Unknown, empty, revoked,
+// and malformed keys all return ErrUnauthorized.
 func (s *Store) Authenticate(ctx context.Context, rawKey string) (Tenant, error) {
+	if !validAPIKeyFormat(rawKey) {
+		return Tenant{}, ErrUnauthorized
+	}
 	sum := sha256.Sum256([]byte(rawKey))
 	var tenant Tenant
 	err := s.pool.QueryRow(ctx, `
@@ -26,4 +29,19 @@ func (s *Store) Authenticate(ctx context.Context, rawKey string) (Tenant, error)
 		return Tenant{}, fmt.Errorf("authenticate key: %w", err)
 	}
 	return tenant, nil
+}
+
+// validAPIKeyFormat enforces the spec's 16–128 printable ASCII key format
+// before hashing, so malformed credentials are rejected at the edge of the
+// lookup.
+func validAPIKeyFormat(rawKey string) bool {
+	if len(rawKey) < 16 || len(rawKey) > 128 {
+		return false
+	}
+	for i := 0; i < len(rawKey); i++ {
+		if rawKey[i] < 0x20 || rawKey[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
