@@ -229,7 +229,7 @@ never includes stack traces or panic values. `details` is always present as an a
 
 ### GET /metrics
 
-- Prometheus text on `METRICS_ADDR` (default `:9090`), separate from the API listener.
+- Prometheus text on `METRICS_ADDR` (default `127.0.0.1:9090`), separate from the API listener.
 - No auth; in OCI it is not forwarded by the load balancer.
 
 Job object:

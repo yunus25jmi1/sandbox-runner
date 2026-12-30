@@ -183,10 +183,10 @@ only on `POST /v1/jobs`; GETs and `/healthz` are never limited. Metrics are regi
 globally so even 401/404/429 responses are counted.
 
 The public router never exposes `/metrics`; it is served only on `METRICS_ADDR`
-(default `:9090`). The worker exposes its own registry on `WORKER_METRICS_ADDR`
-(default `:9091`). Each `Server` / `Worker` owns a private Prometheus registry, so tests
-and multiple instances cannot see each other's counters. In production M3 both metrics
-listeners will bind loopback (`127.0.0.1:9090`, `127.0.0.1:9091`).
+(default `127.0.0.1:9090`). The worker exposes its own registry on `WORKER_METRICS_ADDR`
+(default `127.0.0.1:9091`). Each `Server` / `Worker` owns a private Prometheus registry, so tests
+and multiple instances cannot see each other's counters. Both metrics listeners default
+to loopback (`127.0.0.1:9090`, `127.0.0.1:9091`).
 
 ### 3.2 Submission (`POST /v1/jobs`)
 
@@ -494,8 +494,8 @@ ARM-2 are stateless and replaceable while ARM-1 holds Postgres and updates in pl
 M3 production targets to be wired in M3-T3/T4/T6:
 
 - Production metrics listeners bind **loopback only**: `METRICS_ADDR=127.0.0.1:9090` and
-  `WORKER_METRICS_ADDR=127.0.0.1:9091` (local defaults are `:9090` / `:9091` on all
-  interfaces).
+  `WORKER_METRICS_ADDR=127.0.0.1:9091` (the built-in defaults are the same loopback
+  addresses).
 - `/etc/sandbox/env` (systemd `EnvironmentFile`) is mode **0600 root:root**; it holds the
   DSN and S3 credentials.
 - Worker config validation will require `WORKER_POLL_INTERVAL > 0` and
@@ -637,13 +637,13 @@ Environment defaults (see `.env.example`):
 | --- | --- | --- |
 | `DATABASE_URL` | required | never logged |
 | `LISTEN_ADDR` | `:8080` | API |
-| `METRICS_ADDR` | `:9090` | API metrics listener; M3 sets `127.0.0.1:9090` |
+| `METRICS_ADDR` | `127.0.0.1:9090` | API metrics listener (loopback by default) |
 | `ALLOWED_IMAGE_PREFIXES` | empty (deny all) | comma-separated, whole path segments |
 | `RATE_LIMIT_RPS` / `RATE_LIMIT_BURST` | `10` / `20` | explicit `0` honored |
 | `S3_ENDPOINT` | empty (disabled) | `S3_ACCESS_KEY`/`S3_SECRET_KEY` required when set |
 | `S3_BUCKET` / `S3_REGION` / `S3_USE_SSL` | `sandbox-logs` / `us-east-1` / `false` | shared by API and worker |
 | `LOG_PRESIGN_TTL` | `5m` | API |
-| `WORKER_METRICS_ADDR` | `:9091` | worker metrics; M3 sets `127.0.0.1:9091` |
+| `WORKER_METRICS_ADDR` | `127.0.0.1:9091` | worker metrics listener (loopback by default) |
 | `LEASE_TTL` / `HEARTBEAT_INTERVAL` / `RECLAIM_INTERVAL` | `60s` / `15s` / `20s` | worker |
 | `SWEEP_INTERVAL` / `WORKER_POLL_INTERVAL` | `60s` / `1s` | worker; non-positive disables ticker |
 | `LOG_UPLOAD_TIMEOUT` / `WORKER_CONCURRENCY` | `10s` / `1` | worker |

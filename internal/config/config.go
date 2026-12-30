@@ -12,8 +12,8 @@ import (
 
 const (
 	defaultListenAddr        = ":8080"
-	defaultMetricsAddr       = ":9090"
-	defaultWorkerMetrics     = ":9091"
+	defaultMetricsAddr       = "127.0.0.1:9090"
+	defaultWorkerMetrics     = "127.0.0.1:9091"
 	defaultLeaseTTL          = 60 * time.Second
 	defaultHeartbeat         = 15 * time.Second
 	defaultReclaimInterval   = 20 * time.Second

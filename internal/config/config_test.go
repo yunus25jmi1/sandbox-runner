@@ -137,7 +137,7 @@ func TestLoadWorkerDefaultsAndValidation(t *testing.T) {
 	if cfg.LeaseTTL != 60*time.Second || cfg.HeartbeatInterval != 15*time.Second ||
 		cfg.ReclaimInterval != 20*time.Second || cfg.SweepInterval != 60*time.Second ||
 		cfg.LogUploadTimeout != 10*time.Second || cfg.WorkerPollInterval != time.Second ||
-		cfg.WorkerConcurrency != 1 || cfg.WorkerMetricsAddr != ":9091" {
+		cfg.WorkerConcurrency != 1 || cfg.WorkerMetricsAddr != "127.0.0.1:9091" {
 		t.Errorf("LoadWorker() defaults = %+v", cfg)
 	}
 

@@ -16,10 +16,22 @@ if (!API_KEY) {
 const IMAGE =
   __ENV.IMAGE ||
   'alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc';
-const RATE = Number(__ENV.RATE || 8);
-const ITERATIONS = Number(__ENV.ITERATIONS || 1000);
-const POLL_TIMEOUT_MS = Number(__ENV.POLL_TIMEOUT_MS || 120000);
-const POLL_INTERVAL_MS = Number(__ENV.POLL_INTERVAL_MS || 100);
+function positiveNumber(name, fallback) {
+  const raw = __ENV[name];
+  if (raw === undefined || raw === '') {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`${name} must be a positive number (got ${raw})`);
+  }
+  return value;
+}
+
+const RATE = positiveNumber('RATE', 8);
+const ITERATIONS = positiveNumber('ITERATIONS', 1000);
+const POLL_TIMEOUT_MS = positiveNumber('POLL_TIMEOUT_MS', 120000);
+const POLL_INTERVAL_MS = positiveNumber('POLL_INTERVAL_MS', 100);
 
 const postDuration = new Trend('post_jobs_duration', true);
 const getDuration = new Trend('get_job_duration', true);
