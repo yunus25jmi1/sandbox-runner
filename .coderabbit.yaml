@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: en-US
+enable_free_tier: true
+tone_instructions: >
+  Follow this repository's AGENTS.md rules. Focus on correctness, race conditions,
+  SQL/lease semantics, sandbox hardening, and spec compatibility. Do not suggest
+  Redis/Kafka/ORM, speculative abstractions, or unrequested features; never weaken
+  the -race rule or suggest sleeps to hide flakiness.
+
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  review_status: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+  path_filters:
+    # Generated docs and the CodeRabbit config itself are review noise; Go and SQL stay in.
+    - "!.coderabbit.yaml"
+    - "!graphify-out/graph.json"
+    - "!graphify-out/GRAPH_REPORT.md"
+    - "!**/*.md"
+  tools:
+    shellcheck:
+      enabled: true
+    actionlint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    github-checks:
+      enabled: true
+
+chat:
+  auto_reply: true
