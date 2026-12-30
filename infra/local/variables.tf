@@ -113,6 +113,11 @@ variable "postgres_container" {
   description = "Name of the PostgreSQL container on node-1."
   type        = string
   default     = "sandbox-postgres"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9_.-]*$", var.postgres_container))
+    error_message = "postgres_container must be a valid Docker container name (letters, digits, '_', '.' and '-')."
+  }
 }
 
 variable "postgres_image" {
@@ -184,6 +189,11 @@ variable "operator_tenant_name" {
   description = "Tenant name seeded with the operator API key."
   type        = string
   default     = "operator"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9_-]*$", var.operator_tenant_name))
+    error_message = "operator_tenant_name must contain only letters, digits, '_' and '-' (and not start with a symbol)."
+  }
 }
 
 variable "seed_operator_api_key_sha256" {

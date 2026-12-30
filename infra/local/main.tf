@@ -197,13 +197,13 @@ resource "terraform_data" "node" {
     interpreter = ["bash", "-c"]
     environment = {
       SUDO_PASSWORD = var.sudo_password
+      NODE_ENV      = each.value.env
     }
     command = templatefile("${path.module}/scripts/provision-node.sh.tftpl", {
       key_path = local.ssh_key_path
       host     = each.value.host
       user     = each.value.user
       host_key = each.value.host_key
-      env      = each.value.env
     })
   }
 }
@@ -236,12 +236,8 @@ resource "terraform_data" "migrate_seed" {
 
   provisioner "local-exec" {
     interpreter = ["bash", "-c"]
-    command = templatefile("${path.module}/scripts/provision-migrate.sh.tftpl", {
-      key_path = local.ssh_key_path
-      host     = var.node_1_host
-      user     = var.node_1_user
-      host_key = var.node_1_host_key
-      script = templatefile("${path.module}/scripts/migrate-seed.sh.tftpl", {
+    environment = {
+      MIGRATE_SCRIPT = templatefile("${path.module}/scripts/migrate-seed.sh.tftpl", {
         db_url_b64     = base64encode(var.node_1_database_url)
         binary_dir     = var.binary_dir
         seed_hash      = var.seed_operator_api_key_sha256
@@ -249,6 +245,12 @@ resource "terraform_data" "migrate_seed" {
         tenant_name    = var.operator_tenant_name
         container_name = var.postgres_container
       })
+    }
+    command = templatefile("${path.module}/scripts/provision-migrate.sh.tftpl", {
+      key_path = local.ssh_key_path
+      host     = var.node_1_host
+      user     = var.node_1_user
+      host_key = var.node_1_host_key
     })
   }
 }

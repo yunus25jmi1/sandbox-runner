@@ -9,10 +9,10 @@ set -euo pipefail
 SRC="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 DEST="${MONITORING_DIR:-/opt/monitoring}"
 
-PROM_IMAGE="${PROM_IMAGE:-prom/prometheus:v3.2.1}"
-GRAFANA_IMAGE="${GRAFANA_IMAGE:-grafana/grafana:11.5.2}"
-PG_EXPORTER_IMAGE="${PG_EXPORTER_IMAGE:-quay.io/prometheuscommunity/postgres-exporter:v0.17.1}"
-NODE_EXPORTER_IMAGE="${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2}"
+PROM_IMAGE="${PROM_IMAGE:-prom/prometheus:v3.2.1@sha256:6927e0919a144aa7616fd0137d4816816d42f6b816de3af269ab065250859a62}"
+GRAFANA_IMAGE="${GRAFANA_IMAGE:-grafana/grafana:11.5.2@sha256:8b37a2f028f164ce7b9889e1765b9d6ee23fec80f871d156fbf436d6198d32b7}"
+PG_EXPORTER_IMAGE="${PG_EXPORTER_IMAGE:-quay.io/prometheuscommunity/postgres-exporter:v0.17.1@sha256:38606faa38c54787525fb0ff2fd6b41b4cfb75d455c1df294927c5f611699b17}"
+NODE_EXPORTER_IMAGE="${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2@sha256:4032c6d5bfd752342c3e631c2f1de93ba6b86c41db6b167b9a35372c139e7706}"
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "run as root (sudo)" >&2
