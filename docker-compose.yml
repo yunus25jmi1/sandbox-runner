@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     environment:
       POSTGRES_USER: sandbox
       POSTGRES_PASSWORD: sandbox
@@ -20,7 +20,7 @@ services:
   # Docker Hub images were withdrawn in September 2026; this pinned Bitnami
   # mirror carries the same MinIO release and the mc client in one image.
   minio:
-    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20
     entrypoint: ["/opt/bitnami/minio/bin/minio"]
     command: ["server", "/data", "--address", ":9000", "--console-address", ":9001"]
     user: "0:0"
@@ -40,7 +40,7 @@ services:
       start_period: 5s
 
   createbuckets:
-    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |

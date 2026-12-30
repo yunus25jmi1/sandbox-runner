@@ -155,6 +155,62 @@ func TestRouterRecoveredPanicEnvelope(t *testing.T) {
 	}
 }
 
+func TestRequestIDLogSanitization(t *testing.T) {
+	long := strings.Repeat("a", maxRequestIDLength+1)
+	tests := []struct {
+		name   string
+		header string
+		wantOK func(string) bool
+	}{
+		{
+			name:   "safe id kept",
+			header: "client-request-id-1",
+			wantOK: func(id string) bool { return id == "client-request-id-1" },
+		},
+		{
+			name:   "space rejected",
+			header: "spoofed id with spaces",
+			wantOK: func(id string) bool { return id != "spoofed id with spaces" && safeRequestID(id) },
+		},
+		{
+			name:   "overlong id replaced",
+			header: long,
+			wantOK: func(id string) bool { return id != long && len(id) <= maxRequestIDLength && safeRequestID(id) },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+			srv := New(nil, logger, []string{"alpine"})
+
+			req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+			req.Header.Set("X-Request-Id", tc.header)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+
+			var logged []string
+			for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatalf("decode log line %q: %v", line, err)
+				}
+				if id, ok := entry["request_id"].(string); ok {
+					logged = append(logged, id)
+				}
+			}
+			if len(logged) == 0 {
+				t.Fatalf("no request_id logged:\n%s", logBuf.String())
+			}
+			for _, id := range logged {
+				if !tc.wantOK(id) {
+					t.Errorf("logged request_id = %q, unacceptable for header %q", id, tc.header)
+				}
+			}
+		})
+	}
+}
+
 func containsString(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

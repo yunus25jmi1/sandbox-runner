@@ -1,6 +1,9 @@
 package api
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"runtime/debug"
@@ -14,7 +17,7 @@ import (
 // stays reachable for the load balancer.
 func (s *Server) router() http.Handler {
 	mux := chi.NewRouter()
-	mux.Use(s.metricsMiddleware, middleware.RequestID, s.requestLog, s.recoverer)
+	mux.Use(s.metricsMiddleware, middleware.RequestID, sanitizeRequestID, s.requestLog, s.recoverer)
 
 	mux.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, codeNotFound, "route not found")
@@ -50,6 +53,39 @@ func allowedMethodsFor(mux *chi.Mux, path string) []string {
 		}
 	}
 	return allowed
+}
+
+const maxRequestIDLength = 64
+
+// sanitizeRequestID replaces client-supplied request IDs that are empty, too
+// long, or contain characters outside printable ASCII with a fresh random ID,
+// so X-Request-Id cannot spoof or bloat the structured request logs.
+func sanitizeRequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !safeRequestID(middleware.GetReqID(r.Context())) {
+			ctx := context.WithValue(r.Context(), middleware.RequestIDKey, newRequestID())
+			r = r.WithContext(ctx)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func safeRequestID(id string) bool {
+	if len(id) == 0 || len(id) > maxRequestIDLength {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x21 || id[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func newRequestID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // recoverer turns a handler panic into the spec's 500 internal envelope. The

@@ -1,6 +1,6 @@
 DATABASE_URL ?= postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable
 
-TF_IMAGE ?= hashicorp/terraform:1.9.8
+TF_IMAGE ?= hashicorp/terraform:1.9.8@sha256:18f9986038bbaf02cf49db9c09261c778161c51dcc7fb7e355ae8938459428cd
 # OCI API key PEMs live in TF_KEY_DIR and are mounted read-only at /oci inside
 # the Terraform container; set private_key_path = "/oci/<key>.pem" in tfvars.
 # S3-compatible backend credentials pass through only when exported in the shell.
@@ -79,4 +79,4 @@ release:
 bench:
 	docker run --rm --network host \
 		-e BASE_URL -e API_KEY -e IMAGE -e RATE -e ITERATIONS -e POLL_TIMEOUT_MS \
-		-v "$$(pwd)/bench/k6:/scripts" grafana/k6:0.54.0 run /scripts/jobs.js
+		-v "$$(pwd)/bench/k6:/scripts" grafana/k6:0.54.0@sha256:1f40432b1cbe7234e977f96c362c9bc550a2d2b583d014dd8669fe40d3e9e755 run /scripts/jobs.js
