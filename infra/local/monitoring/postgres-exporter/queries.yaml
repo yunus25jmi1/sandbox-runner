@@ -1,0 +1,9 @@
+pg_sandbox_jobs:
+  query: "SELECT status, count(*) AS count FROM jobs GROUP BY status"
+  metrics:
+    - status:
+        usage: "LABEL"
+        description: "Job status"
+    - count:
+        usage: "GAUGE"
+        description: "Jobs currently in this status"
