@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DB_URL="$(printf '%s' '${db_url_b64}' | base64 -d)"
+env DATABASE_URL="$DB_URL" '${binary_dir}/migrate'
+
+%{ if seed_hash != "" ~}
+KEY_HASH="$(printf '%s' '${seed_hash_b64}' | base64 -d)"
+docker exec -i '${container_name}' psql -U sandbox -d sandbox -v ON_ERROR_STOP=1 -X \
+  -v tenant_name='${tenant_name}' -v key_hash="$KEY_HASH" <<'SQL'
+BEGIN;
+INSERT INTO tenants (name) VALUES (:'tenant_name') ON CONFLICT (name) DO NOTHING;
+INSERT INTO api_keys (key_hash, tenant_id, label)
+SELECT decode(:'key_hash','hex'), id, :'tenant_name' FROM tenants WHERE name = :'tenant_name'
+ON CONFLICT (key_hash) DO NOTHING;
+COMMIT;
+SQL
+%{ endif ~}

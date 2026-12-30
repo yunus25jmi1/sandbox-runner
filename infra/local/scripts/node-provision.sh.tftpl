@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SUDO_PASSWORD="$(cat)"
+rm -f /tmp/sandbox-tf-sudo
+
+sudo_run() { printf '%s\n' "$SUDO_PASSWORD" | sudo -S -p '' "$@"; }
+sudo_install() { printf '%s\n' "$SUDO_PASSWORD" | sudo -S -p '' install "$@"; }
+
+BINARY_DIR='${binary_dir}'
+ENV_DIR='${env_dir}'
+ENV_FILE="$ENV_DIR/env"
+UNIT_DIR='${unit_dir}'
+
+if ! id -u sandbox >/dev/null 2>&1; then
+  sudo_run useradd --system --no-create-home --shell /usr/sbin/nologin --groups docker sandbox
+fi
+if getent group docker >/dev/null 2>&1; then
+  if ! id -nG sandbox | tr ' ' '\n' | grep -qx docker; then
+    sudo_run usermod -aG docker sandbox
+  fi
+fi
+
+sudo_install -d -m 0755 -o root -g root "$BINARY_DIR"
+sudo_install -d -m 0750 -o root -g sandbox "$ENV_DIR"
+
+declare -A BIN_CHANGED=([api]=0 [worker]=0 [migrate]=0)
+%{ for name in binaries ~}
+if [ -f "$BINARY_DIR/${name}" ] && cmp -s "/tmp/sandbox-tf-bin/${name}" "$BINARY_DIR/${name}"; then
+  :
+else
+  sudo_install -m 0755 -o root -g root "/tmp/sandbox-tf-bin/${name}" "$BINARY_DIR/${name}"
+  BIN_CHANGED[${name}]=1
+fi
+rm -f "/tmp/sandbox-tf-bin/${name}"
+%{ endfor ~}
+rm -rf /tmp/sandbox-tf-bin
+
+ENV_CHANGED=0
+if ! sudo_run cat "$ENV_FILE" 2>/dev/null | cmp -s - /tmp/sandbox-tf-env; then
+  sudo_install -m 0600 -o root -g root /tmp/sandbox-tf-env "$ENV_FILE"
+  ENV_CHANGED=1
+fi
+rm -f /tmp/sandbox-tf-env
+
+UNIT_CHANGED=0
+write_unit() {
+  local name="$1" b64="$2" tmp
+  tmp="$(mktemp)"
+  printf '%s' "$b64" | base64 -d > "$tmp"
+  if sudo_run cat "$UNIT_DIR/$name" 2>/dev/null | cmp -s - "$tmp"; then
+    :
+  else
+    sudo_install -m 0644 -o root -g root "$tmp" "$UNIT_DIR/$name"
+    UNIT_CHANGED=1
+  fi
+  rm -f "$tmp"
+  if sudo_run test -f "/etc/systemd/system/$name"; then
+    sudo_run rm -f "/etc/systemd/system/$name"
+    UNIT_CHANGED=1
+  fi
+}
+%{ for name, b64 in units ~}
+write_unit '${name}' '${b64}'
+%{ endfor ~}
+
+if [ "$UNIT_CHANGED" = 1 ]; then
+  sudo_run systemctl daemon-reload
+fi
+
+%{ for service in services ~}
+sudo_run systemctl enable '${service.name}' >/dev/null 2>&1 || true
+if systemctl is-active --quiet '${service.name}'; then
+  if [ "$ENV_CHANGED" = 1 ] || [ "$UNIT_CHANGED" = 1 ]%{ if service.binary != "" } || [ "$${BIN_CHANGED[${service.binary}]}" = 1 ]%{ endif }; then
+    sudo_run systemctl restart '${service.name}'
+  fi
+else
+  sudo_run systemctl start '${service.name}'
+fi
+%{ endfor ~}
