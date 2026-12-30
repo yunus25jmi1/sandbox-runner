@@ -17,7 +17,7 @@ variable "node_1_host" {
 }
 
 variable "node_1_host_key" {
-  description = "Expected SSH host public key for node-1 in known_hosts format (for example the 'ssh-ed25519 AAAA...' fields from `ssh-keyscan -t ed25519 <host>`). Used to verify the host and reject MITM connections."
+  description = "Expected SSH host public key for node-1 in known_hosts format. Collect with `ssh-keyscan -t rsa,ecdsa,ed25519 <host> | awk '{print $2, $3}'` and pin the key Terraform negotiates (preference order: rsa-sha2-512/rsa-sha2-256/ssh-rsa, then ecdsa-sha2-nistp256/384/521, then ssh-ed25519). Used to verify the host and reject MITM connections."
   type        = string
 
   validation {
@@ -39,7 +39,7 @@ variable "node_2_host" {
 }
 
 variable "node_2_host_key" {
-  description = "Expected SSH host public key for node-2 in known_hosts format (for example the 'ssh-ed25519 AAAA...' fields from `ssh-keyscan -t ed25519 <host>`). Used to verify the host and reject MITM connections."
+  description = "Expected SSH host public key for node-2 in known_hosts format. Collect with `ssh-keyscan -t rsa,ecdsa,ed25519 <host> | awk '{print $2, $3}'` and pin the key Terraform negotiates (preference order: rsa-sha2-512/rsa-sha2-256/ssh-rsa, then ecdsa-sha2-nistp256/384/521, then ssh-ed25519). Used to verify the host and reject MITM connections."
   type        = string
 
   validation {

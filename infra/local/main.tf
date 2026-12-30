@@ -202,7 +202,7 @@ resource "terraform_data" "node" {
 
   provisioner "file" {
     content     = each.value.env
-    destination = "~/.sandbox-tf/env"
+    destination = ".sandbox-tf/env"
   }
 
   provisioner "remote-exec" {
@@ -260,7 +260,7 @@ resource "terraform_data" "migrate_seed" {
       tenant_name    = var.operator_tenant_name
       container_name = var.postgres_container
     })
-    destination = "~/.sandbox-tf/migrate.sh"
+    destination = ".sandbox-tf/migrate.sh"
   }
 
   provisioner "remote-exec" {

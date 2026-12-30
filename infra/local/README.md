@@ -32,13 +32,19 @@ and local/remote provisioners, so no external Terraform providers are downloaded
   supplied as a sensitive variable).
 - The expected SSH host public key of each node, set via `node_1_host_key` and
   `node_2_host_key`. Terraform verifies each node against these keys, rejecting
-  MITM hosts. Obtain them from the nodes themselves (then compare against a trusted
-  fingerprint):
+  MITM hosts. Collect all key types offered by the nodes (then compare against a
+  trusted fingerprint):
 
   ```bash
-  ssh-keyscan -t ed25519 192.168.1.16 | awk '{print $2, $3}'
-  ssh-keyscan -t ed25519 192.168.1.18 | awk '{print $2, $3}'
+  ssh-keyscan -t rsa,ecdsa,ed25519 192.168.1.16 | awk '{print $2, $3}'
+  ssh-keyscan -t rsa,ecdsa,ed25519 192.168.1.18 | awk '{print $2, $3}'
   ```
+
+  Pin the key Terraform negotiates. Its SSH client leaves `HostKeyAlgorithms`
+  unset, so its default preference order is rsa-sha2-512 / rsa-sha2-256 / ssh-rsa,
+  then ecdsa-sha2-nistp256/384/521, then ssh-ed25519. Pin the `ssh-rsa` key when
+  the node offers it, otherwise ECDSA, otherwise Ed25519; pinning an Ed25519 key
+  against a host that also offers RSA will fail the host key check.
 - Host bootstrap (`docker`, `runsc`, pinned alpine image) is outside this module; run
   `scripts/setup-local-host.sh` on a clean node first.
 

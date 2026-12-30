@@ -10,11 +10,14 @@ node_2_host = "192.168.1.18"
 node_2_user = "yunus"
 
 # Required: expected SSH host keys, so Terraform's SSH communicator verifies the
-# nodes instead of trusting any key. Take the key type and base64 fields from:
-#   ssh-keyscan -t ed25519 192.168.1.16 | awk '{print $2, $3}'
-#   ssh-keyscan -t ed25519 192.168.1.18 | awk '{print $2, $3}'
-node_1_host_key = "ssh-ed25519 AAAA...replace-with-node-1-host-key..."
-node_2_host_key = "ssh-ed25519 AAAA...replace-with-node-2-host-key..."
+# nodes instead of trusting any key. Collect all offered key types:
+#   ssh-keyscan -t rsa,ecdsa,ed25519 192.168.1.16 | awk '{print $2, $3}'
+#   ssh-keyscan -t rsa,ecdsa,ed25519 192.168.1.18 | awk '{print $2, $3}'
+# Then pin the key Terraform negotiates, in its default preference order:
+# rsa-sha2-512/rsa-sha2-256/ssh-rsa (ssh-rsa), then ecdsa-sha2-nistp256/384/521,
+# then ssh-ed25519. Most Ubuntu hosts offer RSA, so pin the ssh-rsa key.
+node_1_host_key = "ssh-rsa AAAA...replace-with-node-1-host-key..."
+node_2_host_key = "ssh-rsa AAAA...replace-with-node-2-host-key..."
 
 node_1_database_url = "postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable"
 # node-2 reaches node-1's Postgres through the Mac SSH relay while the Wi-Fi AP
