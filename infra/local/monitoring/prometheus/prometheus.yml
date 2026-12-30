@@ -1,0 +1,42 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['127.0.0.1:9095']
+        labels:
+          instance: node-1
+
+  - job_name: node
+    static_configs:
+      - targets: ['127.0.0.1:9100']
+        labels:
+          instance: node-1
+      # Mac bridge reverse-forward -> Mac 127.0.0.1:19100 -> node-2 127.0.0.1:9100
+      - targets: ['127.0.0.1:19100']
+        labels:
+          instance: node-2
+
+  - job_name: sandbox-api
+    static_configs:
+      - targets: ['127.0.0.1:9090']
+        labels:
+          instance: node-1
+
+  - job_name: sandbox-worker
+    static_configs:
+      - targets: ['127.0.0.1:9091']
+        labels:
+          instance: node-1
+      # Mac bridge reverse-forward -> Mac 127.0.0.1:19101 -> node-2 127.0.0.1:9091
+      - targets: ['127.0.0.1:19101']
+        labels:
+          instance: node-2
+
+  - job_name: postgres
+    static_configs:
+      - targets: ['127.0.0.1:9187']
+        labels:
+          instance: node-1
