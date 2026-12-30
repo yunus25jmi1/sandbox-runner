@@ -1,7 +1,8 @@
 # Implementation Plan — sandbox-runner
 
 **Status**: approved — 2026-12-03 (revision 3); revised 2026-12-28 (revision 4: gVisor
-runtime, M3-T5b). Implementation proceeds one task at a time; stop at the end of every
+runtime, M3-T5b); revised 2026-12-30 (revision 5: OCI dropped, self-hosted 2-node
+deployment target). Implementation proceeds one task at a time; stop at the end of every
 milestone for review.
 **Inputs**: `AGENTS.md`, `docs/spec.md`, `db/migrations/` (`001_init.sql` was already
 applied and lifecycle-verified against PostgreSQL 17; the proof is committed in
@@ -928,17 +929,18 @@ docker ps -a --filter label=app=sandbox-runner   # must be empty
 **Done when** everything is green, the review file has no open `fail` rows, and the
 milestone is reported for review. **Stop here.**
 
-## Milestone 3 — OCI Always Free Terraform + Multi-Node Benchmark
+## Milestone 3 — Self-Hosted 2-Node Cluster + Multi-Node Benchmark
 
-Goal: the same binaries run on real OCI Always Free infrastructure, private, behind a
-10 Mbps load balancer, and survive a cross-VM worker kill.
+Goal: the same binaries run on a self-hosted two-node cluster (node-1: PostgreSQL 17,
+API, and worker; node-2: worker) and survive a cross-node worker kill. The Terraform in
+`infra/oci` stays in the repo as an optional/legacy OCI deployment path and is not on the
+critical path.
 
-**Gate**: `terraform validate` and an explicitly approved `apply`; every job container
-created under the gVisor `runsc` runtime on both ARM workers; a cross-VM SIGKILL
-failover between the two ARM workers in which the killed worker stays masked until the
-surviving worker completes attempt 2; a k6 run of 1,000 submissions recording
-throughput, p50/p99 API latency, and `queue_to_marked_running` latency (queue to
-`MarkRunning`).
+**Gate**: every job container created under the gVisor `runsc` runtime on both nodes; a
+cross-node SIGKILL failover between the two workers in which the killed worker stays
+masked until the surviving node completes attempt 2; a k6 run of 1,000 submissions
+recording throughput, p50/p99 API latency, and `queue_to_marked_running` latency (queue
+to `MarkRunning`).
 
 ### M3-T0 — Settled decisions
 
@@ -1282,71 +1284,74 @@ requests `runsc`, and local tests say `runc` out loud rather than defaulting to 
 
 ---
 
-### M3-T6 — Apply, seed, cross-VM failover, k6 benchmark
+### M3-T6 — Deploy, seed, cross-node failover, k6 benchmark
 
 **Files**
 
-- Create `bench/k6/jobs.js` — 1,000 iterations at ~8 rps (below the 10 rps limit), unique
+- Use `bench/k6/jobs.js` — 1,000 iterations at ~8 rps (below the 10 rps limit), unique
   `Idempotency-Key` per request, poll `GET /v1/jobs/{id}` to a terminal status, custom
   trends for POST p50/p99, GET p50/p99, and `queue_to_marked_running`
   (`started_at - created_at`). `started_at` is the `MarkRunning` timestamp, not container
   start: this trend measures queue-to-marked-running (queue to `MarkRunning`) and includes
   claim + `MarkRunning` overhead, not container create/start latency.
-- Create `scripts/seed.sh` — first asserts `schema_migrations` contains every embedded
+- Use `scripts/seed.sh` — first asserts `schema_migrations` contains every embedded
   migration — at minimum `001_init` and `002_queued_not_started` — and fails loudly
-  listing any missing versions (cloud-init does not migrate), then inserts the tenant and
-  the operator-supplied `API_KEY`'s hash on ARM-1. The operator supplies the key; the script
-  never generates or prints one.
+  listing any missing versions, then inserts the tenant and the operator-supplied
+  `API_KEY`'s hash on node-1. The operator supplies the key; the script never generates or
+  prints one.
+- Create `docs/self-hosted-runbook.md` — clean-host steps to the M3-T6 evidence.
 - Update `docs/verification.md`.
-- Update `Makefile` — `bench` target using the pinned k6 image.
+- Use the `Makefile` `bench` target with the pinned k6 image.
 
 **Scope**
 
-Infrastructure apply requires **explicit user approval** in the session before running;
-it creates billable-if-out-of-free-tier resources. Pre-pull the same multi-arch
-manifest-list digest of `alpine:3.20` on both ARM nodes before benchmarking so pull time
-is excluded; an amd64-only digest fails here with exec format error.
+Target is the self-hosted two-node cluster: node-1 runs PostgreSQL 17, the API, and one
+worker; node-2 runs a worker pointed at node-1's PostgreSQL over the LAN. Bootstrap each
+node with `scripts/setup-local-host.sh`, deploy from release artifacts, apply migrations
+`001`–`003`, seed the tenant, and run the services under the `systemd/` units (or direct
+binaries). Pre-pull the same multi-arch manifest-list digest of `alpine:3.20` on both nodes
+before benchmarking so pull time is excluded; an architecture-mismatched digest fails with
+exec format error. `infra/oci` is optional/legacy and is not part of this task's pass
+criteria.
 
 **Verify**
 
 ```bash
-make tf-plan          # must be reviewed before apply
-make tf-apply         # only after approval
-# Rendered user data must have no unresolved Terraform placeholders.
-ssh arm1 'grep -nE "[$][{](var|path|local)[.]" /var/lib/cloud/instance/user-data.txt \
-  && exit 1 || true'
-ssh arm2 'grep -nE "[$][{](var|path|local)[.]" /var/lib/cloud/instance/user-data.txt \
-  && exit 1 || true'
 ./scripts/failover.sh
-make bench
+BASE_URL=http://<node-1-lan-ip>:8080 API_KEY="$API_KEY" \
+  IMAGE=alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc \
+  make bench
 ```
 
 Pass:
 
-- `terraform plan -detailed-exitcode` reports 0 drift after apply.
-- Rendered user data contains no `var.`/`path.`/`local.` placeholder on either ARM node.
+- Deployment: release artifacts (api, worker, migrate) installed on the cluster from the
+  same build; migrations `001_init`, `002_queued_not_started`, and `003_next_run_at`
+  applied; the tenant seeded; node-1's PostgreSQL 17 reachable from node-1 and node-2; the
+  `systemd/` units (`sandbox-api`, `sandbox-worker`, `sandbox-reaper.timer`) or direct
+  binaries running on both nodes.
 - Sandbox runtime: `runsc --version` and `docker info --format '{{json .Runtimes}}'`
-  recorded on ARM-1 and ARM-2; the attempt-1 orphan's
+  recorded on node-1 and node-2; the attempt-1 orphan's
   `docker inspect --format '{{.HostConfig.Runtime}}'` reports `runsc`, so the failover
   proof is on the gVisor path, not runc.
-- OOM reporting under gVisor: submit an over-limit job on one ARM worker and record
-  whether the result is `oom_killed`. If gVisor does not surface `OOMKilled`, record the
-  observed `failure_reason` as an accepted difference and open a task; do not claim the
-  M2-T5 proof holds under `runsc` without evidence.
-- Failover: ARM-2 is masked and not active from the SIGKILL until ARM-1 has completed
-  attempt 2; the job reaches `attempts=2`, `succeeded`, `exit_code=0` with a
-  `worker_id` identifying ARM-1 (hostname prefix and different from the attempt-1
-  `worker_id`); ARM-2's attempt-1 container is still orphaned on its daemon at that
-  point; after unmask/start no orphan container remains on either daemon; LB health
-  stays green throughout.
+- OOM reporting under gVisor: submit an over-limit job on a worker and record whether the
+  result is `oom_killed`. If gVisor does not surface `OOMKilled`, record the observed
+  `failure_reason` as an accepted difference and open a task; do not claim the M2-T5 proof
+  holds under `runsc` without evidence.
+- Failover: the node that claims attempt 1 is masked and not active from the SIGKILL until
+  the peer node has completed attempt 2; the job reaches `attempts=2`, `succeeded`,
+  `exit_code=0` with a `worker_id` identifying the peer node (hostname prefix and
+  different from the attempt-1 `worker_id`); the attempt-1 container is still orphaned on
+  the killed node's daemon at that point; after unmask/start no orphan container remains
+  on either daemon.
 - k6: exactly 1,000 submissions, 0 errors; POST p50/p99, GET p50/p99, and
   `queue_to_marked_running` (queue to `MarkRunning`, including claim + `MarkRunning`
   overhead, not container create/start) recorded in `docs/verification.md`; sustained
   throughput >= 8 rps. If `queue_to_marked_running` bottlenecks the target, bump
   `WORKER_CONCURRENCY` and record before/after numbers.
 
-**Done when** all numbers are recorded and the failover proof passes on real
-infrastructure.
+**Done when** all numbers are recorded in `docs/verification.md` and the failover proof
+passes on the self-hosted two-node cluster.
 
 ---
 
@@ -1354,17 +1359,28 @@ infrastructure.
 
 **Files**
 
-- Update `docs/verification.md` with apply output, failover transcript, and k6 summary.
+- Update `docs/verification.md` with the cluster deployment, failover transcript, k6
+  summary, and the documented state of both nodes.
 
 **Verify**
 
 ```bash
-make tf-plan    # -detailed-exitcode must be 0 (no drift)
+# On both nodes: gVisor registered, units active, no orphan sandbox containers.
+runsc --version
+docker info --format '{{json .Runtimes}}'
+systemctl is-active sandbox-worker sandbox-reaper.timer
+docker ps -aq --filter 'label=app=sandbox-runner'   # must be empty
+# On node-1: API unit active; schema_migrations contains 001-003.
+systemctl is-active sandbox-api
+docker exec -i sandbox-postgres psql -U sandbox -d sandbox -Atc \
+  'select version from schema_migrations order by version'
 ```
 
-**Done when** there is no drift, the benchmark numbers are in the repo (recorded with the
-gVisor runtime), the runtime evidence from M3-T6 is in `docs/verification.md`, and the
-milestone is reported for review. **Stop here.**
+**Done when** the cluster state is documented drift-free in `docs/verification.md` (both
+nodes running the deployed artifacts, `runsc` registered, units active, no orphan
+containers, migrations `001`–`003` applied), the M3-T6 failover and 1,000-iteration k6
+numbers are recorded there, and the milestone is reported for review. The optional
+`infra/oci` path is not part of this gate. **Stop here.**
 
 ---
 
@@ -1590,16 +1606,17 @@ All of M3-T0 is settled (see that task), and the last cosmetic question is resol
 - [ ] `argv`/`env`/`stdin` size limits are enforced in the handler with 422, not left to
       the DB constraints.
 - [ ] Every container carries `app=sandbox-runner`, `sandbox.job_id`, `sandbox.attempt`.
-- [ ] Bastion can reach all three targets (ingress 22 on each NSG) and private nodes
-      have NAT egress 443 for `apt-get`/`docker pull`.
+- [ ] (OCI-only, optional) Bastion can reach all three targets (ingress 22 on each NSG)
+      and private nodes have NAT egress 443 for `apt-get`/`docker pull`.
 - [ ] Images are pre-pulled and inspected; `Run` never pulls.
 - [ ] Every test and deployed image uses a multi-arch manifest-list digest.
 - [ ] Every deployed job container is created with `Runtime=runsc`; `cmd/worker` refuses
       to start when the runtime is missing and never falls back to `runc`.
 - [ ] `internal/sandbox` has no runtime default: tests pass `runc` (or `runsc`) explicitly
       to `NewRunner`.
-- [ ] M3-T6 records `runsc` evidence for both ARM nodes and the gVisor `OOMKilled`
-      behavior, and does not claim the local runc OOM proof holds unchanged.
+- [ ] M3-T6 records `runsc` evidence for both nodes on the self-hosted cluster and the
+      gVisor `OOMKilled` behavior, and does not claim the local runc OOM proof holds
+      unchanged.
 - [ ] `deploy.sh` prints no secret and no PAR URL.
 - [ ] Worker config rejects `WORKER_POLL_INTERVAL <= 0`, `LEASE_TTL <= 0`,
       `HEARTBEAT_INTERVAL <= 0`, `HEARTBEAT_INTERVAL >= LEASE_TTL`, and non-positive
@@ -1675,3 +1692,17 @@ the Firecracker README, which states the KVM requirement
 not expose `/dev/kvm` was not confirmed from Oracle documentation; M3-T6 checks
 `ls -l /dev/kvm` on ARM-1 and records it. If a shape does expose KVM, Firecracker becomes
 possible but is still not adopted in v1.
+
+### 5.8 Revision-5 change log
+
+Revision 5 drops OCI as the deployment target after the owner decision of 2026-12-30 and
+retargets the milestone to a self-hosted 2-node cluster (node-1: PostgreSQL 17 + API +
+worker; node-2: worker). It does not renumber or reopen earlier tasks; `infra/oci` and the
+OCI tasks (M3-T1–M3-T5b) remain in the repo as an optional/legacy path.
+
+| Change | Where it landed |
+| --- | --- |
+| Deployment target is a self-hosted 2-node cluster; OCI is optional/legacy | Milestone 3 heading and gate, M3-T6, M3-T7, `docs/architecture.md`, `README.md` |
+| Terraform apply, bastion SSH, OCI LB, and ARM-only criteria removed from the milestone acceptance | M3-T6 pass criteria, M3-T7 gate |
+| Cross-node failover, `runsc` evidence on both nodes, OOM under `runsc`, deploy from release artifacts, seed, and the 1,000-iteration k6 benchmark retained | M3-T6 pass criteria, M3-T7 gate, `docs/verification.md` (existing two-node run) |
+| New self-hosted runbook linked from the README | `docs/self-hosted-runbook.md` |

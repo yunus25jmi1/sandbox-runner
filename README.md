@@ -11,6 +11,11 @@ Kafka, or ORM in the stack.
 Built with Go 1.27, PostgreSQL 17 (pgx/v5), Docker with the gVisor runtime, and an
 S3-compatible object store for job logs.
 
+The deployment target is a self-hosted two-node cluster: **node-1** runs PostgreSQL 17,
+the API, and a worker; **node-2** runs a second worker pointed at node-1's PostgreSQL over
+the LAN. The OCI Terraform under `infra/oci` is optional/legacy and not on the critical
+path; see [`docs/self-hosted-runbook.md`](docs/self-hosted-runbook.md).
+
 ## Architecture
 
 ```
@@ -128,6 +133,8 @@ above (`make build`, `make test`, `make lint`, `make integration`, `make migrate
   measured numbers, and bottlenecks.
 - [`docs/plan.md`](docs/plan.md) — milestone plan and verification gates.
 - [`docs/verification.md`](docs/verification.md) — recorded verification output.
+- [`docs/self-hosted-runbook.md`](docs/self-hosted-runbook.md) — clean-host steps for the
+  self-hosted two-node cluster.
 - [`AGENTS.md`](AGENTS.md) — repository hard rules and conventions.
 
 ## Repository layout
@@ -146,7 +153,7 @@ internal/config  Environment configuration
 internal/testutil Postgres test fixtures
 db/            Embedded migrations, seed SQL, validation SQL
 tests/integration Failure-injection proofs (build tag: integration)
-infra/oci      Terraform for the OCI Always Free deployment
+infra/oci      Terraform for the optional/legacy OCI Always Free deployment
 scripts/       Host setup, seed, deploy, and failover helpers
 systemd/       Service units for the deployed VMs
 bench/k6       Load test
