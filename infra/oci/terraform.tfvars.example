@@ -3,16 +3,22 @@
 tenancy_ocid     = "ocid1.tenancy.oc1..example"
 user_ocid        = "ocid1.user.oc1..example"
 fingerprint      = "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"
-private_key_path = "/path/to/oci_api_key.pem"
+private_key_path = "/oci/oci_api_key.pem" # host ~/.oci is mounted read-only at /oci
 region           = "eu-frankfurt-1"
 compartment_ocid = "ocid1.compartment.oc1..example"
+
+# Leave empty for the first availability domain; set another AD in the region
+# if A1.Flex creation fails with "out of host capacity".
+availability_domain = ""
 
 ssh_public_key         = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAexample operator@example"
 operator_cidr          = "203.0.113.10/32"
 allowed_image_prefixes = ["alpine"]
 
 # Secrets are accepted in state and cloud-init for v1 (M3-T0). Never print them.
-db_password   = "replace-with-a-long-random-db-password"
+# db_password: URL-safe only (hex or [A-Za-z0-9._~-]); generate with: openssl rand -hex 24
+# api_key_hash: SHA-256 hex from scripts/api-key-hash.sh (never the key itself)
+db_password   = "replace-with-a-url-safe-db-password"
 api_key_hash  = "replace-with-sha256-hex-of-the-operator-api-key"
 s3_access_key = "replace-with-app-customer-secret-key-id"
 s3_secret_key = "replace-with-app-customer-secret-key"

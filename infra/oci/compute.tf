@@ -26,7 +26,7 @@ data "oci_core_images" "ubuntu_arm64" {
 }
 
 locals {
-  ad = data.oci_identity_availability_domains.ads.availability_domains[0].name
+  ad = var.availability_domain != "" ? var.availability_domain : data.oci_identity_availability_domains.ads.availability_domains[0].name
 
   api_private_ip  = "10.0.2.10"
   arm1_private_ip = "10.0.2.11"

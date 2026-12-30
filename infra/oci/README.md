@@ -26,7 +26,8 @@ cp infra/oci/bootstrap/terraform.tfvars.example infra/oci/bootstrap/terraform.tf
 $EDITOR infra/oci/bootstrap/terraform.tfvars
 
 TF="docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp \
-  -v $PWD/infra/oci/bootstrap:/work -w /work hashicorp/terraform:1.9.8"
+  -v $PWD/infra/oci/bootstrap:/work -v $HOME/.oci:/oci:ro \
+  -w /work hashicorp/terraform:1.9.8"
 $TF init
 $TF plan
 $TF apply
@@ -38,6 +39,9 @@ $TF output -raw app_customer_secret_key   # write to a password manager, never a
 `bootstrap/terraform.tfstate` is gitignored (`*.tfstate*`). Keep it safe: it
 holds the secret key value.
 
+Set `private_key_path = "/oci/oci_api_key.pem"` in the bootstrap tfvars so the
+PEM is visible inside the container (the host path is not mounted).
+
 ### 2. Backend and variables
 
 ```bash
@@ -48,6 +52,27 @@ export AWS_ACCESS_KEY_ID=<app_customer_secret_key_id>
 export AWS_SECRET_ACCESS_KEY=<app_customer_secret_key>
 ```
 
+The Makefile mounts `~/.oci` read-only at `/oci` inside the Terraform
+container, so set `private_key_path = "/oci/oci_api_key.pem"` (or pass a
+different host directory with `TF_KEY_DIR=/path/to/keys make tf-plan`). Do not
+copy the PEM under `infra/oci/`; `*.pem`, `terraform.tfvars`, `backend.hcl`
+and `*.tfstate*` are gitignored regardless.
+
+`db_password` is embedded in `DATABASE_URL` and must use only URL-safe
+characters (`A-Z`, `a-z`, `0-9`, `.`, `_`, `~`, `-`); `openssl rand -hex 24`
+works.
+
+`api_key_hash` is the SHA-256 hex of the operator API key. Compute it without
+printing the key:
+
+```bash
+read -rsp 'API_KEY: ' API_KEY; echo; export API_KEY
+./scripts/api-key-hash.sh
+```
+
+`scripts/api-key-hash.sh` accepts either the exported `API_KEY`, a terminal
+prompt, or stdin, and hashes the same way `scripts/seed.sh` does.
+
 ### 3. Validate and plan
 
 ```bash
@@ -56,7 +81,30 @@ make tf-init       # connects the S3-compatible backend
 make tf-plan
 ```
 
-### 4. Apply (needs explicit approval)
+### 4. TLS certificate: two passes
+
+The LB public IP, and therefore `lb_url` (`https://sandbox.<dashed-ip>.nip.io`),
+is only known after the first apply, so the certificate is bootstrapped in two
+passes:
+
+1. Generate a placeholder self-signed certificate/key (no key material is
+   printed; both files are gitignored) and paste them into `cert_pem` and
+   `cert_key_pem` in `terraform.tfvars`:
+
+   ```bash
+   ./scripts/gen-self-signed-cert.sh            # writes infra/oci/tls/{cert,key}.pem
+   ```
+
+2. `make tf-apply`, then read `terraform output -raw lb_url`.
+3. Issue a real certificate for that hostname (or replace it with a CA-issued
+   certificate for the `lb_url` host, or your own domain pointing at the LB
+   IP), update `cert_pem`/`cert_key_pem` in `terraform.tfvars`, and re-apply
+   with `make tf-apply` (plan should show only the certificate change).
+
+`curl -fsS` and k6 verify TLS, so steps after apply (deploy health checks,
+failover, bench) need the real certificate, not the placeholder.
+
+### 5. Apply (needs explicit approval)
 
 ```bash
 make tf-apply
@@ -65,7 +113,14 @@ make tf-apply
 `apply` can create billable resources if the tenancy leaves the Always Free
 limits. Review `make tf-plan` first and get explicit approval before apply.
 
-### 5. Sandbox runtime (gVisor)
+If A1.Flex creation fails with `out of host capacity`, list the tenancy's
+availability domains (`oci iam availability-domain list --compartment-id
+<compartment_ocid>`) and set `availability_domain` in `terraform.tfvars` to a
+different AD; leave it empty to use the first AD. The override is a tfvars
+change, not a code change, and `make tf-plan` will show VM placement
+replacement.
+
+### 6. Sandbox runtime (gVisor)
 
 Both ARM workers install gVisor `runsc` in cloud-init and register it with
 Docker. The worker exits at startup when the daemon does not list it; it never

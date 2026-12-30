@@ -1,8 +1,12 @@
 DATABASE_URL ?= postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable
 
 TF_IMAGE ?= hashicorp/terraform:1.9.8
+# OCI API key PEMs live in TF_KEY_DIR and are mounted read-only at /oci inside
+# the Terraform container; set private_key_path = "/oci/<key>.pem" in tfvars.
 # S3-compatible backend credentials pass through only when exported in the shell.
-TF_RUN = docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -v "$$(pwd)/infra/oci:/work" -w /work
+TF_KEY_DIR ?= $(HOME)/.oci
+TF_KEY_MOUNT = $(if $(wildcard $(TF_KEY_DIR)),-v "$(TF_KEY_DIR):/oci:ro",)
+TF_RUN = docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -v "$$(pwd)/infra/oci:/work" $(TF_KEY_MOUNT) -w /work
 
 .PHONY: up down reset migrate seed db-check build test lint integration tf-fmt tf-init tf-validate tf-plan tf-apply release bench
 
