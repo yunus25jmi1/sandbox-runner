@@ -1879,3 +1879,130 @@ docker run --rm -v "$PWD/bench/k6:/scripts" grafana/k6:0.54.0 inspect \
 Not run: `make tf-init`, `make tf-plan`, `make tf-apply`, `scripts/deploy.sh`,
 `scripts/failover.sh` on VMs, `make bench` against the LB — all need OCI
 credentials, apply approval, and live ARM hosts.
+
+## M3-T6/M3-T7 — self-hosted 2-node cluster: Terraform deploy, failover, k6 benchmark, evidence
+
+Date: 2026-12-30. Measured on the two local laptops (`node-1` 192.168.1.16,
+`node-2` 192.168.1.18) after `infra/local` Terraform (PR #19, `b34b25d`)
+applied and the Mac-relayed bridge for node-2's Postgres access was in place.
+The OCI ARM path and its cross-VM run remain unrun (no OCI credentials); every
+number below is from these two hosts.
+
+### Terraform deploy
+
+- `terraform validate`/`plan`/`apply` in `infra/local`: `Apply complete!
+  Resources: 4 added, 0 changed, 0 destroyed.` (`postgres`, `node[node-1]`,
+  `node[node-2]`, `migrate_seed`), 56s. Binaries on both nodes replaced with
+  builds from `b34b25d` (sha256 matches `dist/`); the three drifted systemd
+  units rewritten to `/usr/lib/systemd/system`; `sandbox-reaper.timer`
+  unchanged; `sandbox-postgres` untouched; `migrate` reported `no migrations
+  applied`.
+- Re-plan: `No changes. Your infrastructure matches the configuration.`
+  (`-detailed-exitcode` exit 0).
+- Post-apply e2e from the Mac via the relay (`http://127.0.0.1:18080`): job
+  `8c5a458a-25a1-4e4a-8ca2-49ec35ca85c7` succeeded `exit_code=0`, `attempts=1`
+  on `node2-worker`, proving node-2's relay DB path and the refreshed worker.
+- Known gap: `GET /v1/jobs/<id>/logs` returns `logs_not_ready` because the
+  local `/etc/sandbox/env` has no S3/objstore settings.
+
+### Cross-host failover (node-1 ↔ node-2)
+
+- Job `18bdebdf-becb-46a7-aba3-cabb7434ff15`: attempt 1 on `node2-worker`
+  (orphan container runtime `runsc`), attempt 2 `succeeded` with
+  `exit_code=0` on `node1-worker`; both nodes ended with 0
+  `app=sandbox-runner` containers.
+- An earlier proof (`f4bd6970-bd55-44ca-98af-fc25eab54f0e`) ran attempt 1 on
+  `node1-worker`, attempt 2 on `node2-worker`, `status=succeeded`, `attempts=2`,
+  `exit_code=0`. Postgres is on node-1's loopback, so node-2's `DATABASE_URL`
+  points at the Mac relay (`192.168.1.19:15432`) until Wi-Fi AP client
+  isolation is disabled.
+
+### Worker concurrency before the benchmark
+
+Both nodes had the SAND-30 systemd drop-in still in place
+(`/etc/systemd/system/sandbox-worker.service.d/concurrency.conf`,
+`Environment=WORKER_CONCURRENCY=4`). Worker startup logs confirmed the
+effective values: `node-1 … "concurrency":4`, `node-2 … "concurrency":4`
+(8 slots total across the cluster; 2 cores per node, node-2 has 1 GB RAM).
+
+### k6 benchmark
+
+Command (run on node-1 against node-1's loopback API; same `jobs.js` and
+image as `make bench`, API key supplied from `~/sandbox-cluster.env` and not
+recorded here):
+
+```bash
+docker run --rm --network host \
+  -e BASE_URL=http://127.0.0.1:8080 -e API_KEY="$API_KEY" \
+  -e IMAGE=alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc \
+  -e ITERATIONS=1000 -e RATE=8 -e POLL_TIMEOUT_MS=120000 \
+  -v /tmp/bench-k6:/scripts grafana/k6:0.54.0 run /scripts/jobs.js
+```
+
+Observed (exit 99, thresholds crossed at 2026-12-30T13:06:47Z):
+
+```text
+iterations.....................: 154    0.630652/s      (threshold count==1000 FAILED)
+dropped_iterations.............: 847    3.468588/s
+http_reqs......................: 131938 540.305264/s
+http_req_failed................: 0.00%  0 out of 131938    (PASSED)
+checks.........................: 99.92% 132045 out of 132149 (FAILED)
+  ✓ POST /v1/jobs is 201
+  ✓ GET /v1/jobs/{id} is 200
+  ✗ job reaches a terminal status       37% (✓ 57 / ✗ 97)
+  ✗ job status is succeeded             87% (✓ 50 / ✗ 7)
+post_jobs_duration.............: p(50)=239.36ms p(90)=423.65ms p(95)=474.29ms p(99)=648.25ms
+get_job_duration...............: p(50)=8.3ms     p(99)=66.81ms
+queue_to_marked_running........: p(50)=45.69s    p(90)=1m33s p(95)=1m41s p(99)=1m45s max=1m46s
+```
+
+DB outcome for the query window (created 12:54:42–13:04:46Z): 155 rows — 144
+`succeeded`, 7 `failed/timed_out`, 4 `failed/sandbox_error` (sums to 155);
+claim split `node1-worker` 58, `node2-worker` 97 (also sums to 155). k6
+executed 154 iterations, so the window captured one adjacent boundary job from
+nearby cluster activity in addition to this run's 154 jobs; that single row is
+not separated out in the query, so the run's own row-by-row totals differ from
+these aggregates by that one boundary row.
+
+Comparison with the pre-bridge SAND-30 run (157/1000 iterations, 8 rps, two
+2-core hosts): the bottleneck is worker job throughput (~0.63 completed
+iterations/s here, ~1 job/s then), not API latency — `POST` stays ~239 ms p50
+and `GET` 8.3 ms p50, `http_req_failed` is 0, and queue wait grows to
+p50 45.7 s / p99 1m45s because jobs back up behind the runners. With
+`WORKER_CONCURRENCY=4` already effective on both nodes (8 slots total) and no
+gain over the earlier run, raising concurrency further is not the fix on
+2-core hosts: each gVisor container start/finish is CPU-bound, and node-2 adds
+a soft-fail risk (it has 1 GB RAM; 4 of the run's failures were
+`sandbox_error` on that node). Reaching 1,000 iterations at 8 rps
+(~8 jobs/s) needs more cores, not more slots: roughly an 8x increase in
+worker CPU capacity (e.g. the OCI ARM workers) or a reduced benchmark rate for
+the two-laptop cluster. `WORKER_CONCURRENCY` remained 4 on both nodes; unit
+files were not hand-edited because the units are Terraform-managed.
+
+### Step 8 evidence
+
+`node-1`:
+
+```text
+runsc version release-20260817.0 (spec: 1.2.1)
+docker info --format '{{json .Runtimes}}' → contains "runsc":{"path":"/usr/local/bin/runsc"}
+docker ps -aq --filter 'label=app=sandbox-runner' → 0 lines
+systemctl is-active sandbox-worker sandbox-reaper.timer → active, active
+systemctl is-active sandbox-api → active
+schema_migrations → 001_init, 002_queued_not_started, 003_next_run_at
+OOM over-limit job: d598fd7a-5139-43d9-927f-69c90351550e → status=failed,
+  attempts=1, failure_reason=oom_killed, exit_code null, worker_id=node1-worker
+```
+
+`node-2`:
+
+```text
+runsc version release-20260817.0 (spec: 1.2.1)
+docker info --format '{{json .Runtimes}}' → contains "runsc":{"path":"/usr/local/bin/runsc"}
+docker ps -aq --filter 'label=app=sandbox-runner' → 0 lines
+systemctl is-active sandbox-worker sandbox-reaper.timer → active, active
+```
+
+Not exercised: OCI Terraform apply, seed on ARM-1, cross-VM failover on the
+ARM workers, and the 1,000-iteration k6 benchmark on the ARM workers (no OCI
+credentials in this environment).
