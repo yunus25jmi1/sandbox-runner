@@ -1,17 +1,17 @@
 # Graph Report - sandbox-runner  (2026-12-30)
 
 ## Corpus Check
-- 158 files · ~132,932 words
+- 158 files · ~133,106 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 19 file(s) not represented in the graph (top: .example 5, (none) 5, .tftpl 5)
 
 ## Summary
-- 1099 nodes · 3134 edges · 80 communities (57 shown, 23 thin omitted)
+- 1099 nodes · 3137 edges · 80 communities (57 shown, 23 thin omitted)
 - Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 284 edges (avg confidence: 0.84)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `6f9e32fe`
+- Built from commit: `b34b25df`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -378,22 +378,22 @@ Nodes (7): Architecture, Development, Docs, License, Quickstart, Repository layo
 
 ## Knowledge Gaps
 - **67 isolated node(s):** `sandbox-runner`, `LC_ALL`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `LC_ALL` (+62 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 319 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 318 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **23 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `sandbox-runner — Architecture` connect `worker_test.go` to `newTestDockerClient`, `.Run`, `Verification log`?**
-  _High betweenness centrality (0.070) - this node is a cross-community bridge._
+  _High betweenness centrality (0.063) - this node is a cross-community bridge._
 - **What connects `sandbox-runner`, `LC_ALL`, `AWS_ACCESS_KEY_ID` to the rest of the system?**
   _67 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `helpers_test.go` be split into smaller, more focused modules?**
-  _Cohesion score 0.1250220419679069 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.12519837771116205 - nodes in this community are weakly interconnected._
 - **Why does `SeedJobs()` connect `worker_test.go` to `helpers_test.go`, `testing.T`?**
-  _High betweenness centrality (0.025) - this node is a cross-community bridge._
+  _High betweenness centrality (0.022) - this node is a cross-community bridge._
 - **Should `Server` be split into smaller, more focused modules?**
-  _Cohesion score 0.0560126582278481 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.056329113924050635 - nodes in this community are weakly interconnected._
 - **Should `testing.T` be split into smaller, more focused modules?**
   _Cohesion score 0.06315789473684211 - nodes in this community are weakly interconnected._
 - **Should `newTestDockerClient` be split into smaller, more focused modules?**

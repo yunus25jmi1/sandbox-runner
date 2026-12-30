@@ -1,5 +1,7 @@
 package sandbox
 
+import "time"
+
 // Failure reasons from docs/spec.md §13.
 const (
 	FailureTimedOut     = "timed_out"
@@ -17,6 +19,9 @@ type Result struct {
 	TimedOut  bool
 	Log       LogResult
 	Err       error
+	// Stages records wall-clock time spent in each phase of Run, keyed by
+	// stage name. Diagnostic only: nothing in the outcome depends on it.
+	Stages map[string]time.Duration
 }
 
 // FailureReason maps the result to the failure_reason stored by the worker,

@@ -73,10 +73,20 @@ func drainCutoff(err error) bool {
 // Run executes spec and returns its result. The container is removed before
 // Run returns on every path, including create/start/attach failures.
 func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr error) {
+	stages := map[string]time.Duration{}
+	result.Stages = stages
+	last := time.Now()
+	lap := func(name string) {
+		now := time.Now()
+		stages[name] = now.Sub(last)
+		last = now
+	}
+
 	// Never pull: a missing image is a sandbox_error for this attempt.
 	imageCtx, cancelImageInspect := dockerCallContext(ctx)
 	_, err := r.cli.ImageInspect(imageCtx, spec.Image)
 	cancelImageInspect()
+	lap("image_inspect")
 	if err != nil {
 		runErr = fmt.Errorf("inspect image %q: %w", spec.Image, err)
 		result.Err = runErr
@@ -93,6 +103,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 		Config:     &cfg,
 		HostConfig: &hostCfg,
 	})
+	lap("create")
 	if err != nil {
 		runErr = fmt.Errorf("create container: %w", err)
 		result.Err = runErr
@@ -109,6 +120,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 			result.Err = errors.Join(result.Err, removeErr)
 			runErr = errors.Join(runErr, removeErr)
 		}
+		lap("remove")
 	}()
 
 	// Attach before start so no output is missed and stdin is available to
@@ -119,6 +131,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 		Stdout: true,
 		Stderr: true,
 	})
+	lap("attach")
 	if err != nil {
 		runErr = fmt.Errorf("attach container %s: %w", containerID, err)
 		result.Err = runErr
@@ -142,6 +155,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 	}()
 
 	if _, err := r.cli.ContainerStart(runCtx, containerID, client.ContainerStartOptions{}); err != nil {
+		lap("start")
 		runErr = fmt.Errorf("start container %s: %w", containerID, err)
 		result.Err = runErr
 		attach.Close() // unblocks the demux reader; the deferred Close is a no-op
@@ -149,6 +163,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 		<-stdinDone
 		return result, runErr
 	}
+	lap("start")
 
 	wait := r.cli.ContainerWait(runCtx, containerID, client.ContainerWaitOptions{
 		Condition: container.WaitConditionNotRunning,
@@ -176,6 +191,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 			runErr = fmt.Errorf("run container %s: %w", containerID, runCtx.Err())
 		}
 	}
+	lap("wait")
 
 	if stoppedByContext || result.TimedOut || runErr != nil {
 		killCtx, cancelKill := cleanupContext(ctx)
@@ -197,6 +213,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 		}
 		cancelStop()
 	}
+	lap("stop")
 
 	inspectCtx, cancelInspect := cleanupContext(ctx)
 	inspected, inspectErr := r.cli.ContainerInspect(inspectCtx, containerID, client.ContainerInspectOptions{})
@@ -209,6 +226,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 			result.ExitCode = state.ExitCode
 		}
 	}
+	lap("inspect")
 
 	// Collect output, then stop the stdin writer. Closing the attach stream is
 	// the only way to unblock either side if the daemon keeps it open.
@@ -225,6 +243,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 			runErr = errors.Join(runErr, fmt.Errorf("demux container %s output: %w", containerID, err))
 		}
 	}
+	lap("drain")
 
 	stdinTimer := time.NewTimer(drainTimeout)
 	defer stdinTimer.Stop()
@@ -236,6 +255,7 @@ func (r *Runner) Run(ctx context.Context, spec Spec) (result Result, runErr erro
 		attach.Close()
 		<-stdinDone
 	}
+	lap("stdin")
 
 	result.Log = capture.Result()
 	if runErr != nil {
