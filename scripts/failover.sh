@@ -29,16 +29,16 @@ LEASE_TTL="${LEASE_TTL:-60s}"
 RECLAIM_INTERVAL="${RECLAIM_INTERVAL:-20s}"
 SWEEP_INTERVAL="${SWEEP_INTERVAL:-60s}"
 
-SSH_ARGS=()
-if [[ -n "${SSH_CONFIG:-}" ]]; then
-  SSH_ARGS=(-F "$SSH_CONFIG")
-fi
-
 remote() {
   local host="$1"
   shift
-  # shellcheck disable=SC2029 # the caller passes an already-built remote command
-  ssh "${SSH_ARGS[@]}" "$host" "$@"
+  if [[ -n "${SSH_CONFIG:-}" ]]; then
+    # shellcheck disable=SC2029 # the caller passes an already-built remote command
+    ssh -F "$SSH_CONFIG" "$host" "$@"
+  else
+    # shellcheck disable=SC2029 # the caller passes an already-built remote command
+    ssh "$host" "$@"
+  fi
 }
 
 duration_seconds() {

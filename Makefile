@@ -56,7 +56,7 @@ tf-validate:
 	$(TF_RUN) --entrypoint sh $(TF_IMAGE) -c 'set -e; terraform init -backend=false -reconfigure -input=false >/dev/null; terraform fmt -check -recursive; terraform validate; (cd bootstrap && terraform init -backend=false -reconfigure -input=false >/dev/null && terraform validate)'
 
 tf-plan:
-	$(TF_RUN) $(TF_IMAGE) plan -var-file=terraform.tfvars -input=false
+	$(TF_RUN) $(TF_IMAGE) plan -detailed-exitcode -var-file=terraform.tfvars -input=false
 
 # Apply needs explicit human approval and a reviewed plan.
 tf-apply:
