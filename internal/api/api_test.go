@@ -785,7 +785,7 @@ func TestGetJobLogsPresigned(t *testing.T) {
 		}
 		_, job := assertJobResponse(t, created)
 
-		logKey := "logs/" + f.tenantID + "/" + job.ID + ".log"
+		logKey := "logs/" + f.tenantID + "/" + job.ID + "/attempt-1.log"
 		testutil.SetLogFields(t, job.ID, logKey, 12, false)
 
 		rec := f.get(t, "/v1/jobs/"+job.ID+"/logs")
@@ -827,7 +827,7 @@ func TestGetJobLogsPresigned(t *testing.T) {
 			t.Fatalf("create status = %d; body=%s", created.Code, created.Body.String())
 		}
 		_, job := assertJobResponse(t, created)
-		testutil.SetLogFields(t, job.ID, "logs/"+f.tenantID+"/"+job.ID+".log", 4, false)
+		testutil.SetLogFields(t, job.ID, "logs/"+f.tenantID+"/"+job.ID+"/attempt-1.log", 4, false)
 
 		rec := f.get(t, "/v1/jobs/"+job.ID+"/logs")
 		if rec.Code != http.StatusConflict {
@@ -846,7 +846,7 @@ func TestGetJobLogsPresigned(t *testing.T) {
 			t.Fatalf("create status = %d; body=%s", created.Code, created.Body.String())
 		}
 		_, job := assertJobResponse(t, created)
-		testutil.SetLogFields(t, job.ID, "logs/"+f.tenantID+"/"+job.ID+".log", 4, false)
+		testutil.SetLogFields(t, job.ID, "logs/"+f.tenantID+"/"+job.ID+"/attempt-1.log", 4, false)
 
 		rec := f.get(t, "/v1/jobs/"+job.ID+"/logs")
 		if rec.Code != http.StatusInternalServerError {

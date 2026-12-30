@@ -512,7 +512,7 @@ func TestWorkerUploadsLogs(t *testing.T) {
 	h.cancel()
 	h.wait(t)
 
-	wantKey := "logs/" + job.TenantID + "/" + job.ID + ".log"
+	wantKey := "logs/" + job.TenantID + "/" + job.ID + "/attempt-1.log"
 	if job.LogObjectKey == nil || *job.LogObjectKey != wantKey {
 		t.Fatalf("log_object_key = %v, want %q", job.LogObjectKey, wantKey)
 	}
@@ -531,6 +531,98 @@ func TestWorkerUploadsLogs(t *testing.T) {
 		!bytes.Equal(calls[0].body, body) {
 		t.Fatalf("PutLog call = %+v, want key %q size %d body %q",
 			calls[0], wantKey, len(body), body)
+	}
+}
+
+// A stale attempt that lost its lease uploads to its own attempt-fenced key,
+// so it cannot overwrite the live attempt's log object.
+func TestWorkerStaleAttemptLogKeyFenced(t *testing.T) {
+	st := testutil.NewDB(t)
+	jobID := testutil.SeedJobs(t, 1)[0]
+
+	staleRunner := newFakeRunner(sandbox.Result{
+		ExitCode: 0,
+		Log:      sandbox.LogResult{Bytes: []byte("stale attempt\n"), Total: 14},
+	})
+	staleRunner.blockMode = blockRelease
+	staleRunner.blockJobID = jobID
+	staleRunner.release = make(chan struct{})
+
+	staleSink := &fakeLogSink{}
+	staleCfg := testWorkerConfig()
+	staleCfg.WorkerID = "stale-worker"
+	staleCfg.LogSink = staleSink
+	staleCfg.LogUploadTimeout = time.Second
+	staleWorker := newTestWorker(t, st, staleRunner, staleCfg)
+	staleHandle := startWorker(t, staleWorker)
+
+	if spec := waitForRunStart(t, staleRunner, jobID); spec.Attempt != 1 {
+		t.Fatalf("stale Run spec attempt = %d, want 1", spec.Attempt)
+	}
+
+	testutil.ForceExpire(t, jobID)
+	results, err := st.ReclaimExpired(context.Background())
+	if err != nil {
+		t.Fatalf("ReclaimExpired() error = %v", err)
+	}
+	if outcome := reclaimOutcome(t, results, jobID); outcome != "requeued" {
+		t.Fatalf("ReclaimExpired() outcome = %q, want requeued", outcome)
+	}
+
+	liveRunner := newFakeRunner(sandbox.Result{
+		ExitCode: 0,
+		Log:      sandbox.LogResult{Bytes: []byte("live attempt\n"), Total: 13},
+	})
+	liveSink := &fakeLogSink{}
+	liveCfg := testWorkerConfig()
+	liveCfg.WorkerID = "live-worker"
+	liveCfg.LogSink = liveSink
+	liveCfg.LogUploadTimeout = time.Second
+	liveWorker := newTestWorker(t, st, liveRunner, liveCfg)
+	liveHandle := startWorker(t, liveWorker)
+
+	liveJob := waitJobStatus(t, st, jobID, "succeeded")
+	if liveJob.Attempts != 2 {
+		t.Fatalf("job attempts = %d, want 2", liveJob.Attempts)
+	}
+	wantLiveKey := "logs/" + liveJob.TenantID + "/" + liveJob.ID + "/attempt-2.log"
+	if liveJob.LogObjectKey == nil || *liveJob.LogObjectKey != wantLiveKey {
+		t.Fatalf("log_object_key = %v, want %q", liveJob.LogObjectKey, wantLiveKey)
+	}
+	liveCalls := liveSink.snapshot()
+	if len(liveCalls) != 1 || liveCalls[0].key != wantLiveKey {
+		t.Fatalf("live PutLog calls = %+v, want one call with key %q", liveCalls, wantLiveKey)
+	}
+
+	// Releasing the stale attempt lets it finish and upload after its lease was
+	// lost. Its upload must land on a distinct attempt-1 key.
+	close(staleRunner.release)
+	pollUntil(t, 30*time.Second, "stale attempt log upload", func() bool {
+		return len(staleSink.snapshot()) == 1
+	})
+	staleHandle.cancel()
+	staleHandle.wait(t)
+	liveHandle.cancel()
+	liveHandle.wait(t)
+
+	wantStaleKey := "logs/" + liveJob.TenantID + "/" + liveJob.ID + "/attempt-1.log"
+	staleCalls := staleSink.snapshot()
+	if len(staleCalls) != 1 || staleCalls[0].key != wantStaleKey {
+		t.Fatalf("stale PutLog calls = %+v, want one call with key %q", staleCalls, wantStaleKey)
+	}
+	if staleCalls[0].key == liveCalls[0].key {
+		t.Fatalf("stale and live attempts share log key %q", staleCalls[0].key)
+	}
+
+	job := getJob(t, st, jobID)
+	if job.Status != "succeeded" || job.Attempts != 2 {
+		t.Fatalf("job = (%q, attempts %d), want (succeeded, 2)", job.Status, job.Attempts)
+	}
+	if job.LogObjectKey == nil || *job.LogObjectKey != wantLiveKey {
+		t.Fatalf("log_object_key = %v, want %q after stale upload", job.LogObjectKey, wantLiveKey)
+	}
+	if job.LogBytes == nil || *job.LogBytes != int64(len("live attempt\n")) {
+		t.Fatalf("log_bytes = %v, want %d", job.LogBytes, len("live attempt\n"))
 	}
 }
 

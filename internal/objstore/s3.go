@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,9 +31,11 @@ type Client struct {
 	bucket string
 }
 
-// LogKey returns the canonical object key for a job log.
-func LogKey(tenantID, jobID string) string {
-	return "logs/" + tenantID + "/" + jobID + ".log"
+// LogKey returns the attempt-fenced object key for a job log. Each attempt
+// writes its own object, so a worker that lost its lease cannot overwrite the
+// live attempt's log.
+func LogKey(tenantID, jobID string, attempt int) string {
+	return "logs/" + tenantID + "/" + jobID + "/attempt-" + strconv.Itoa(attempt) + ".log"
 }
 
 // New constructs a path-style S3 client. Endpoint may be a bare host:port or an

@@ -1,17 +1,17 @@
 # Graph Report - sandbox-runner  (2026-12-30)
 
 ## Corpus Check
-- 138 files · ~119,468 words
+- 138 files · ~120,476 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 10 file(s) not represented in the graph (top: .example 4, (none) 4, .service 2)
 
 ## Summary
-- 941 nodes · 2887 edges · 66 communities (46 shown, 20 thin omitted)
-- Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 272 edges (avg confidence: 0.84)
+- 942 nodes · 2903 edges · 64 communities (43 shown, 21 thin omitted)
+- Extraction: 91% EXTRACTED · 9% INFERRED · 0% AMBIGUOUS · INFERRED: 273 edges (avg confidence: 0.84)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `9d80ff83`
+- Built from commit: `e14030c6`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -27,17 +27,16 @@
 - steps
 - config.go
 - markdown_sections.py
-- Job
+- io.Reader
 - normalizeAndValidate
 - fakeRunner
 - sweep
-- context.Context
+- Store
 - sandbox-runner — Architecture
-- .execute
 - captureLog
 - client.go
 - time.Duration
-- Worker
+- context.Context
 - M2-T3 verification (object storage and real log endpoints)
 - M3-T4 release artifacts, systemd units, deploy.sh and failover.sh
 - ScratchDatabase
@@ -74,21 +73,20 @@
 - write_files
 - write_files
 - deploy.sh
-- s3.go
 - jobs.js
 - seed.sh
 
 ## God Nodes (most connected - your core abstractions)
-1. `NewDB()` - 47 edges
+1. `NewDB()` - 48 edges
 2. `Store` - 29 edges
-3. `Server` - 25 edges
-4. `SeedTenant()` - 25 edges
-5. `SeedJobs()` - 25 edges
+3. `SeedJobs()` - 26 edges
+4. `Server` - 25 edges
+5. `SeedTenant()` - 25 edges
 6. `newFixture()` - 23 edges
-7. `Worker` - 19 edges
-8. `newTestWorker()` - 19 edges
-9. `startWorker()` - 17 edges
-10. `TestWorkerSIGKILLLeaseFailover()` - 17 edges
+7. `newTestWorker()` - 20 edges
+8. `Worker` - 19 edges
+9. `startWorker()` - 18 edges
+10. `newFakeRunner()` - 17 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `3. Isolation` --references--> `NewRunner()`  [INFERRED]
@@ -132,27 +130,27 @@
 - **Milestone 1-2 verification gates and failure proofs** — docs_verification_m0_lifecycle_proof, docs_verification_m1_t6, docs_verification_m2_t4, docs_verification_m2_t5, docs_verification_m2_t6, docs_plan_m1_api_queue, docs_plan_m2_sandbox_proofs [INFERRED 0.85]
 - **Requirements Quality Checklist and Field Citation Controls** — claude_skills_speckit_checklist_skill_unit_tests_for_requirements, claude_skills_speckit_checklist_skill_reviewer_owned_checklist_lifecycle, claude_skills_speckit_implement_skill_checklist_gate, claude_skills_speckit_clarify_skill_requirements_checklist_revalidation, claude_skills_speckit_specify_skill_spec_quality_checklist [INFERRED 0.85]
 
-## Communities (66 total, 20 thin omitted)
+## Communities (64 total, 21 thin omitted)
 
 ### Community 0 - "helpers_test.go"
-Cohesion: 0.15
+Cohesion: 0.14
 Nodes (7): tenantContextKey, prefixAllowed(), repoWithoutTag(), validateImage(), validRepo(), deref(), TestResultPrecedence()
 
 ### Community 1 - "Server"
-Cohesion: 0.07
-Nodes (27): apiMetrics, errorBody, JobResponse, Server, tenantFrom(), errorEnvelope, fieldDetail, writeError() (+19 more)
+Cohesion: 0.09
+Nodes (24): apiMetrics, errorBody, Server, tenantFrom(), errorEnvelope, fieldDetail, writeError(), writeInternal() (+16 more)
 
 ### Community 2 - "worker_test.go"
-Cohesion: 0.13
-Nodes (49): 1. Queue choice: PostgreSQL `FOR UPDATE SKIP LOCKED`, BenchmarkClaimJobs(), verifyDrained(), TestQueuedStartedAtConstraint(), TestClaimConcurrent(), NewDB(), SeedJobs(), deadlineClaimSeeded() (+41 more)
+Cohesion: 0.12
+Nodes (56): 1. Queue choice: PostgreSQL `FOR UPDATE SKIP LOCKED`, BenchmarkClaimJobs(), verifyDrained(), TestQueuedStartedAtConstraint(), TestClaimConcurrent(), TestCompleteJob(), TestHeartbeat(), TestMarkRunningRejectsExpiredLease() (+48 more)
 
 ### Community 3 - "TestWorkerSIGKILLLeaseFailover"
-Cohesion: 0.06
-Nodes (47): main(), run(), 3. Isolation, dockerEvent, eventCollector, lockedBuffer, testBinaries, NewClient() (+39 more)
+Cohesion: 0.05
+Nodes (53): JobResponse, main(), run(), 3. Isolation, dockerEvent, eventCollector, lockedBuffer, testBinaries (+45 more)
 
 ### Community 4 - "testing.T"
-Cohesion: 0.07
-Nodes (73): fixture, metricSample, Option, testEnvelope, assertJobResponse(), decodeError(), errorEnvelope, fieldDetail (+65 more)
+Cohesion: 0.05
+Nodes (85): fixture, LogPresigner, metricSample, Option, testEnvelope, main(), run(), assertJobResponse() (+77 more)
 
 ### Community 5 - "minio"
 Cohesion: 0.06
@@ -178,49 +176,41 @@ Nodes (24): main(), run(), Config, S3Config, WorkerConfig, DatabaseURL(), getboo
 Cohesion: 0.13
 Nodes (8): _anchor(), _link_labels(), _main(), replace_section(), SectionCandidate, SectionDiagnostic, SectionReplacementError, validate_section_selector()
 
-### Community 11 - "Job"
-Cohesion: 0.39
-Nodes (4): scanJob(), scanJobWith(), scanClaimed(), Job
-
 ### Community 12 - "normalizeAndValidate"
 Cohesion: 0.17
 Nodes (14): canonicalSpec, optionalInt, submitRequest, argvBytes(), argvHasNUL(), decodeArgv(), decodeEnv(), decodeJSONString() (+6 more)
 
 ### Community 13 - "fakeRunner"
-Cohesion: 0.12
-Nodes (15): isDockerNotFound(), TestRemoveContainerNotFoundClass(), drainWait(), TestConfigIsolation(), TestConfigIsPure(), TestDrainWaitReleasesBlockedResultSend(), testSpec(), config() (+7 more)
+Cohesion: 0.15
+Nodes (13): drainWait(), TestConfigIsolation(), TestConfigIsPure(), TestDrainWaitReleasesBlockedResultSend(), testSpec(), config(), deadlineWaitStarted(), Result (+5 more)
 
 ### Community 14 - "sweep"
 Cohesion: 0.18
-Nodes (10): sweep(), TestDockerListContainersMalformedAttemptLabel(), TestSweepKeep(), TestSweepKeepErrorStopsSweep(), TestSweepToleratesNotFoundOnRemove(), dockerCallContext(), containerLister, ContainerRef (+2 more)
+Nodes (11): isDockerNotFound(), sweep(), TestDockerListContainersMalformedAttemptLabel(), TestRemoveContainerNotFoundClass(), TestSweepKeep(), TestSweepKeepErrorStopsSweep(), TestSweepToleratesNotFoundOnRemove(), dockerCallContext() (+3 more)
 
-### Community 15 - "context.Context"
-Cohesion: 0.17
-Nodes (6): drainQueue(), Open(), TestOpenParseErrorDoesNotLeakPassword(), oneByteReader, ReclaimResult, Store
+### Community 15 - "Store"
+Cohesion: 0.14
+Nodes (12): drainQueue(), scanClaimed(), submitAndClaim(), validateCompletion(), Open(), TestOpenParseErrorDoesNotLeakPassword(), deadlineClaimSeeded(), completionFor() (+4 more)
 
 ### Community 16 - "sandbox-runner — Architecture"
 Cohesion: 0.10
 Nodes (23): Docker job isolation flags, sandbox-runner AGENTS.md project guide, sandbox-runner CLAUDE.md project guide, 2. At-least-once execution and idempotency, 4. Measured numbers, 5. 10x bottlenecks, ranked, 6. Reaping and heartbeats, sandbox-runner — Architecture (+15 more)
-
-### Community 17 - ".execute"
-Cohesion: 0.36
-Nodes (5): validateCompletion(), completionFor(), specFor(), ClaimedJob, Completion
 
 ### Community 18 - "captureLog"
 Cohesion: 0.25
 Nodes (7): captureLog(), newLogCapture(), TestLogCap(), TestLogCapture(), TestLogCaptureSplitWrites(), logCapture, LogResult
 
 ### Community 19 - "client.go"
-Cohesion: 0.16
-Nodes (14): NewClient(), TestChatCompletionsBaseURLWithV1Suffix(), TestChatCompletionsNon2xxMapping(), TestChatCompletionsRequestShape(), TestChatCompletionsTimeout(), TestChatCompletionsValidation(), upstreamError(), ChatRequest (+6 more)
+Cohesion: 0.23
+Nodes (8): upstreamError(), ChatRequest, ChatResponse, Choice, Client, ErrUpstream, Message, Usage
 
 ### Community 20 - "time.Duration"
-Cohesion: 0.23
-Nodes (5): fakePresigner, LogPresigner, cleanupContext(), TestCleanupContextSurvivesCancelledParent(), deadlineHandle
+Cohesion: 0.25
+Nodes (4): fakePresigner, cleanupContext(), TestCleanupContextSurvivesCancelledParent(), deadlineHandle
 
-### Community 21 - "Worker"
-Cohesion: 0.40
-Nodes (5): New(), Config, LogSink, Runner, Worker
+### Community 21 - "context.Context"
+Cohesion: 0.29
+Nodes (5): New(), ReclaimResult, Config, Runner, Worker
 
 ### Community 22 - "M2-T3 verification (object storage and real log endpoints)"
 Cohesion: 0.29
@@ -306,10 +296,6 @@ Nodes (8): package_update, packages, runcmd, write_files, content, owner, path, 
 Cohesion: 0.44
 Nodes (8): deploy_file(), harden_env(), install_unit(), preflight_runsc(), remote(), deploy.sh script, sha_for(), tf_run()
 
-### Community 61 - "s3.go"
-Cohesion: 0.15
-Nodes (12): main(), run(), LogKey(), New(), parseEndpoint(), clientFromEnv(), envOr(), TestLogKey() (+4 more)
-
 ### Community 62 - "jobs.js"
 Cohesion: 0.14
 Nodes (10): BASE_URL, body, getDuration, ITERATIONS, options, POLL_INTERVAL_MS, POLL_TIMEOUT_MS, postDuration (+2 more)
@@ -321,7 +307,7 @@ Nodes (3): LC_ALL, remote(), seed.sh script
 ## Knowledge Gaps
 - **63 isolated node(s):** `sandbox-runner`, `LC_ALL`, `Docker job isolation flags`, `Isolation contract summary and residual kernel risk`, `Reaping split by outcome (claim-path, reclaim-exhausted, startup/periodic sweep)` (+58 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 229 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **20 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **21 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
@@ -330,13 +316,13 @@ _Questions this graph is uniquely positioned to answer:_
   _High betweenness centrality (0.031) - this node is a cross-community bridge._
 - **What connects `sandbox-runner`, `LC_ALL`, `Docker job isolation flags` to the rest of the system?**
   _63 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `Server` be split into smaller, more focused modules?**
-  _Cohesion score 0.07010402532790593 - nodes in this community are weakly interconnected._
-- **Why does `Server` connect `Server` to `helpers_test.go`, `TestWorkerSIGKILLLeaseFailover`, `testing.T`, `context.Context`, `time.Duration`?**
+- **Should `helpers_test.go` be split into smaller, more focused modules?**
+  _Cohesion score 0.14400895856662935 - nodes in this community are weakly interconnected._
+- **Why does `Server` connect `Server` to `helpers_test.go`, `TestWorkerSIGKILLLeaseFailover`, `testing.T`, `Store`, `time.Duration`?**
   _High betweenness centrality (0.017) - this node is a cross-community bridge._
-- **Should `worker_test.go` be split into smaller, more focused modules?**
-  _Cohesion score 0.13127646702964307 - nodes in this community are weakly interconnected._
+- **Should `Server` be split into smaller, more focused modules?**
+  _Cohesion score 0.0852994555353902 - nodes in this community are weakly interconnected._
 - **Why does `1. Queue choice: PostgreSQL `FOR UPDATE SKIP LOCKED`` connect `worker_test.go` to `sandbox-runner — Architecture`?**
   _High betweenness centrality (0.017) - this node is a cross-community bridge._
-- **Should `TestWorkerSIGKILLLeaseFailover` be split into smaller, more focused modules?**
-  _Cohesion score 0.060814383923849816 - nodes in this community are weakly interconnected._
+- **Should `worker_test.go` be split into smaller, more focused modules?**
+  _Cohesion score 0.11875 - nodes in this community are weakly interconnected._

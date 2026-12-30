@@ -256,7 +256,7 @@ func (w *Worker) execute(parent context.Context, job store.ClaimedJob) {
 	// cannot let the lease lapse; CompleteJob happens before the heartbeat
 	// stops below.
 	if w.cfg.LogSink != nil {
-		key := objstore.LogKey(job.TenantID, job.ID)
+		key := objstore.LogKey(job.TenantID, job.ID, job.Attempts)
 		size := int64(len(result.Log.Bytes))
 		uploadCtx, cancelUpload := context.WithTimeout(workCtx, w.cfg.LogUploadTimeout)
 		err := w.cfg.LogSink.PutLog(uploadCtx, key, bytes.NewReader(result.Log.Bytes), size)
