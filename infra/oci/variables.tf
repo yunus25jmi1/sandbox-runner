@@ -42,6 +42,11 @@ variable "ssh_public_key" {
 variable "operator_cidr" {
   description = "Single operator CIDR allowed to reach the OCI Bastion."
   type        = string
+
+  validation {
+    condition     = can(cidrhost(var.operator_cidr, 0)) && !endswith(var.operator_cidr, "/0")
+    error_message = "operator_cidr must be a CIDR block narrower than /0, for example 203.0.113.7/32."
+  }
 }
 
 variable "allowed_image_prefixes" {

@@ -25,8 +25,9 @@ node_1_database_url = "postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode
 # once direct LAN routing is restored.
 node_2_database_url = "postgres://sandbox:sandbox@192.168.1.19:15432/sandbox?sslmode=disable"
 
-postgres_image  = "postgres:17-alpine"
-postgres_volume = "sandbox-pgdata"
+postgres_image        = "postgres:17-alpine"
+postgres_volume       = "sandbox-pgdata"
+postgres_bind_address = "127.0.0.1" # set node-1's LAN IP only for direct LAN access
 
 # Optional: seed the operator tenant/key. Provide the sha256 hex of the API key,
 # computed locally with ./scripts/api-key-hash.sh; leave empty to skip seeding.

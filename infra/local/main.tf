@@ -91,6 +91,7 @@ resource "terraform_data" "postgres" {
     var.postgres_image,
     var.postgres_volume,
     tostring(var.postgres_host_port),
+    var.postgres_bind_address,
   ]
 
   connection {
@@ -108,6 +109,7 @@ resource "terraform_data" "postgres" {
       image     = var.postgres_image
       volume    = var.postgres_volume
       host_port = var.postgres_host_port
+      bind_addr = var.postgres_bind_address
     })
     destination = "/tmp/sandbox-tf-postgres.sh"
   }

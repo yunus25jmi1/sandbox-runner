@@ -133,6 +133,17 @@ variable "postgres_host_port" {
   default     = 5432
 }
 
+variable "postgres_bind_address" {
+  description = "IPv4 address on node-1 that publishes PostgreSQL's port. Keep the loopback default so only SSH-forwarded clients reach it; set node-1's LAN IP only when node-2 connects over the LAN directly."
+  type        = string
+  default     = "127.0.0.1"
+
+  validation {
+    condition     = can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$", var.postgres_bind_address))
+    error_message = "postgres_bind_address must be an IPv4 address such as 127.0.0.1."
+  }
+}
+
 variable "binary_dir" {
   description = "Install directory for cluster binaries."
   type        = string
