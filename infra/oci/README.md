@@ -69,18 +69,12 @@ and `*.tfstate*` are gitignored regardless.
 
 `db_password` is embedded in `DATABASE_URL` and must use only URL-safe
 characters (`A-Z`, `a-z`, `0-9`, `.`, `_`, `~`, `-`); `openssl rand -hex 24`
-works.
+works. Set `artifact_par_expires` to a few hours or days after the deploy (see
+[Release artifact PARs](#release-artifact-pars)).
 
-`api_key_hash` is the SHA-256 hex of the operator API key. Compute it without
-printing the key:
-
-```bash
-read -rsp 'API_KEY: ' API_KEY; echo; export API_KEY
-./scripts/api-key-hash.sh
-```
-
-`scripts/api-key-hash.sh` accepts either the exported `API_KEY`, a terminal
-prompt, or stdin, and hashes the same way `scripts/seed.sh` does.
+The operator API key is not a Terraform variable: `scripts/seed.sh` hashes
+`API_KEY` on the host at seed time. `scripts/api-key-hash.sh` computes the same
+SHA-256 hex offline (from `API_KEY`, a prompt, or stdin) without printing the key.
 
 ### 3. Validate and plan
 
@@ -145,6 +139,23 @@ ssh arm1 'docker inspect --format "{{.HostConfig.Runtime}}" \
 `scripts/deploy.sh` runs the same preflight before restarting a worker. gVisor
 does not run on the macOS Docker daemon, so local tests pass `runc` explicitly.
 
+## Release artifact PARs
+
+`artifact_par_expires` is a required RFC3339 UTC timestamp; there is no long-lived
+default. Set it to a few hours or days after each deploy, and re-apply the same
+plan with a new expiry before the next deploy so the artifact PARs are
+regenerated. Delete `dist/pars.env` as soon as the deploy finishes; it holds
+live pre-authenticated URLs and should not outlive the rollout.
+
+## Secrets (v1 accepted risk)
+
+`db_password`, the S3 keys, and the TLS private key are stored in Terraform state
+and rendered into cloud-init `user_data` for the VMs. That is an accepted v1 risk
+for this legacy path; moving them to OCI Vault is follow-up work. Treat
+`terraform.tfstate` as sensitive, and rotate the DB password, S3 customer secret
+key, and TLS key on any operator change or suspected exposure by re-applying with
+new values.
+
 ## Single-operator rule
 
 The S3-compatible backend has **no state locking**. Exactly one operator runs
@@ -156,8 +167,8 @@ The S3-compatible backend has **no state locking**. Exactly one operator runs
 | --- | --- |
 | `versions.tf`, `providers.tf`, `backend.tf` | Terraform/provider pins, OCI provider, S3-compatible state |
 | `variables.tf`, `terraform.tfvars.example` | Inputs (credentials-free in git) |
-| `network.tf`, `security.tf`, `bastion.tf`, `logging.tf`, `storage.tf` | VCN, subnets, gateways, NSGs, flow logs, buckets |
+| `network.tf`, `security.tf`, `bastion.tf`, `logging.tf`, `storage.tf` | VCN, subnets, gateways, NSGs, OCI Bastion, flow logs, buckets, artifact PARs |
 | `compute.tf`, `cloud-init/` | Three private VMs; cloud-init templates (Docker and gVisor `runsc` on the workers) |
-| `lb.tf`, `iam.tf` | Flexible LB with TLS; state/logs buckets and lifecycle rules |
+| `lb.tf` | Flexible LB with TLS |
 | `outputs.tf` | LB address and resource OCIDs |
 | `bootstrap/` | One-time IAM and state bucket module (local state) |

@@ -68,7 +68,8 @@ locals {
 }
 
 # Object PARs for the release artifacts. deploy.sh reads their URLs from
-# Terraform state and writes them to mode-600 dist/pars.env.
+# Terraform state and writes them to mode-600 dist/pars.env. The operator sets
+# artifact_par_expires per deploy; delete dist/pars.env once deployed.
 resource "oci_objectstorage_preauthrequest" "artifacts" {
   for_each = local.artifact_objects
 

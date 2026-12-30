@@ -1,5 +1,7 @@
-# Five NSGs with the exact flows the topology needs. Each target NSG admits
-# port 22 from nsg-bastion; the bastion egress rule alone is not enough.
+# Five NSGs with the exact flows the topology needs. OCI Bastion is a managed
+# service, not a VNIC in nsg-bastion: its session private endpoint lives in the
+# target subnet (10.0.2.0/24), so SSH ingress on API, workers, and DB allows
+# the private subnet CIDR, not the nsg-bastion NSG.
 
 resource "oci_core_network_security_group" "lb" {
   compartment_id = var.compartment_ocid
@@ -49,14 +51,14 @@ locals {
       peer = oci_core_network_security_group.api.id, peer_type = "NETWORK_SECURITY_GROUP", description = "to API"
     }
 
-    # nsg-api: LB 8080, bastion 22, DB 5432, Object Storage 443, internet 443 via NAT.
+    # nsg-api: LB 8080, bastion 22, DB 5432, Object Storage 443, internet 80/443 via NAT.
     api_in_8080 = {
       nsg  = oci_core_network_security_group.api.id, direction = "INGRESS", port = 8080
       peer = oci_core_network_security_group.lb.id, peer_type = "NETWORK_SECURITY_GROUP", description = "from LB"
     }
     api_in_22 = {
       nsg  = oci_core_network_security_group.api.id, direction = "INGRESS", port = 22
-      peer = oci_core_network_security_group.bastion.id, peer_type = "NETWORK_SECURITY_GROUP", description = "from bastion"
+      peer = oci_core_subnet.private.cidr_block, peer_type = "CIDR_BLOCK", description = "from OCI Bastion private endpoint in private subnet"
     }
     api_out_5432 = {
       nsg  = oci_core_network_security_group.api.id, direction = "EGRESS", port = 5432
@@ -68,13 +70,17 @@ locals {
     }
     api_out_443_internet = {
       nsg  = oci_core_network_security_group.api.id, direction = "EGRESS", port = 443
-      peer = "0.0.0.0/0", peer_type = "CIDR_BLOCK", description = "to internet via NAT (cloud-init apt-get)"
+      peer = "0.0.0.0/0", peer_type = "CIDR_BLOCK", description = "to internet via NAT (apt HTTPS, gVisor download)"
+    }
+    api_out_80_internet = {
+      nsg  = oci_core_network_security_group.api.id, direction = "EGRESS", port = 80
+      peer = "0.0.0.0/0", peer_type = "CIDR_BLOCK", description = "to internet via NAT (Ubuntu package mirror over HTTP)"
     }
 
-    # nsg-worker: bastion 22, DB 5432, Object Storage 443, internet 443 via NAT.
+    # nsg-worker: bastion 22, DB 5432, Object Storage 443, internet 80/443 via NAT.
     worker_in_22 = {
       nsg  = oci_core_network_security_group.worker.id, direction = "INGRESS", port = 22
-      peer = oci_core_network_security_group.bastion.id, peer_type = "NETWORK_SECURITY_GROUP", description = "from bastion"
+      peer = oci_core_subnet.private.cidr_block, peer_type = "CIDR_BLOCK", description = "from OCI Bastion private endpoint in private subnet"
     }
     worker_out_5432 = {
       nsg  = oci_core_network_security_group.worker.id, direction = "EGRESS", port = 5432
@@ -88,6 +94,10 @@ locals {
       nsg  = oci_core_network_security_group.worker.id, direction = "EGRESS", port = 443
       peer = "0.0.0.0/0", peer_type = "CIDR_BLOCK", description = "to internet via NAT (apt-get, docker pull)"
     }
+    worker_out_80_internet = {
+      nsg  = oci_core_network_security_group.worker.id, direction = "EGRESS", port = 80
+      peer = "0.0.0.0/0", peer_type = "CIDR_BLOCK", description = "to internet via NAT (Ubuntu package mirror over HTTP)"
+    }
 
     # nsg-db: 5432 from API and workers, 22 from bastion, no egress.
     db_in_5432_api = {
@@ -100,7 +110,7 @@ locals {
     }
     db_in_22 = {
       nsg  = oci_core_network_security_group.db.id, direction = "INGRESS", port = 22
-      peer = oci_core_network_security_group.bastion.id, peer_type = "NETWORK_SECURITY_GROUP", description = "from bastion"
+      peer = oci_core_subnet.private.cidr_block, peer_type = "CIDR_BLOCK", description = "from OCI Bastion private endpoint in private subnet"
     }
 
     # nsg-bastion: operator 22 in, 22 to API, workers, and DB.

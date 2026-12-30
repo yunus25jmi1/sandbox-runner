@@ -15,11 +15,13 @@ ssh_public_key         = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAexample operator@e
 operator_cidr          = "203.0.113.10/32"
 allowed_image_prefixes = ["alpine"]
 
+# Set to a few hours or days after the deploy; re-apply with a new value to
+# regenerate the artifact PARs, and delete dist/pars.env once deployed.
+artifact_par_expires = "2027-01-02T00:00:00Z"
+
 # Secrets are accepted in state and cloud-init for v1 (M3-T0). Never print them.
 # db_password: URL-safe only (hex or [A-Za-z0-9._~-]); generate with: openssl rand -hex 24
-# api_key_hash: SHA-256 hex from scripts/api-key-hash.sh (never the key itself)
 db_password   = "replace-with-a-url-safe-db-password"
-api_key_hash  = "replace-with-sha256-hex-of-the-operator-api-key"
 s3_access_key = "replace-with-app-customer-secret-key-id"
 s3_secret_key = "replace-with-app-customer-secret-key"
 
