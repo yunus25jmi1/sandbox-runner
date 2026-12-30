@@ -25,10 +25,40 @@ const shutdownTimeout = 10 * time.Second
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	slog.SetDefault(logger)
+	if len(os.Args) > 1 {
+		if len(os.Args) == 2 && os.Args[1] == "reap" {
+			if err := reap(logger); err != nil {
+				logger.Error("reaper failed", "error", err)
+				os.Exit(1)
+			}
+			return
+		}
+		logger.Error("usage: worker [reap]")
+		os.Exit(2)
+	}
 	if err := run(logger); err != nil {
 		logger.Error("worker failed", "error", err)
 		os.Exit(1)
 	}
+}
+
+// reap is the one-shot host deadline reaper. The sandbox-reaper.timer runs it
+// independently of the worker process, so a container whose worker was killed
+// is still removed once its sandbox.deadline label has passed.
+func reap(logger *slog.Logger) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cli, err := sandbox.NewClient()
+	if err != nil {
+		return fmt.Errorf("create sandbox client: %w", err)
+	}
+	removed, err := sandbox.ReapExpired(ctx, cli, time.Now())
+	if err != nil {
+		return fmt.Errorf("reap expired containers: %w", err)
+	}
+	logger.Info("reaper finished", "removed", removed)
+	return nil
 }
 
 func run(logger *slog.Logger) error {

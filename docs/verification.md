@@ -1655,3 +1655,53 @@ test -z "$(gofmt -l .)" && go vet ./...
 
 Not exercised: live OCI deployment or worker draining against a real backlog; the
 backoff cap relies on direct SQL assertion because the schema bounds `attempts <= 5`.
+## R2 — sandbox.deadline label + host-side deadline reaper
+
+Date: 2026-12-30. Scope: `internal/sandbox/{spec,runner,container,reaper}.go`,
+`cmd/worker/main.go`, `systemd/sandbox-reaper.{service,timer}`,
+`infra/oci/cloud-init/{postgres-worker1,worker2}.yaml`, `scripts/deploy.sh`.
+
+Changes recorded:
+
+- Every job container now carries `sandbox.deadline=<unix epoch>` derived at
+  creation from creation time + effective job timeout (falling back to the 1h max) +
+  a 30 s grace. The label is set in the pure `config` builder and asserted by unit
+  tests for positive, zero, and negative timeouts.
+- `sandbox.ReapExpired(ctx, cli, now)` lists `app=sandbox-runner` containers on the
+  local Docker daemon and force-removes any whose `sandbox.deadline` is at or before
+  `now`. Missing, non-numeric, zero, and negative deadlines are ignored; Docker
+  NotFound on remove counts as success; any other remove error is returned.
+- `cmd/worker` gains a one-shot `reap` subcommand (same deployed binary, no new
+  artifact/PAR) that runs `sandbox.ReapExpired` without opening Postgres or S3.
+- `sandbox-reaper.timer` runs `/opt/sandbox/bin/worker reap` every 30 s on each
+  worker VM, independent of the worker process. Both worker cloud-init templates and
+  `scripts/deploy.sh` install and enable the timer.
+
+Verify commands:
+
+```bash
+docker compose up -d --wait postgres
+export TEST_DATABASE_URL='postgres://sandbox:sandbox@localhost:5432/sandbox?sslmode=disable'
+gofmt -l . && go vet ./... && go test -race -count=1 ./...
+make tf-validate
+```
+
+Observed (all exit 0):
+
+- `go test -race -count=1 ./...` against live PostgreSQL: `ok` for `internal/api`,
+  `internal/config`, `internal/ids`, `internal/sandbox`, `internal/store`,
+  `internal/wiro`, `internal/worker` (packages without tests
+  `[no test files]`).
+- `make tf-validate`: `Success! The configuration is valid.` for root and bootstrap
+  plus `terraform fmt -check -recursive` clean.
+- Template parse: Ruby YAML loaded all three cloud-init templates; both worker
+  templates embed `sandbox-reaper.service` and `sandbox-reaper.timer` byte-for-byte
+  identical to `systemd/`, and their `runcmd` enables `sandbox-reaper.timer`.
+- Live Docker probe (colima, `DOCKER_HOST` pointing at the colima socket): created
+  four containers — expired `app=sandbox-runner` (deadline 1), live `app=sandbox-runner`
+  (deadline now+300s), unlabeled `app=sandbox-runner`, and expired `app=other`.
+  `go run ./cmd/worker reap` logged `reaper finished removed=1`; only the expired
+  `app=sandbox-runner` container was removed, the other three were kept.
+
+Not exercised: no OCI VM was booted, so the systemd timer's 30 s cadence was verified
+by unit-file inspection and template render only.

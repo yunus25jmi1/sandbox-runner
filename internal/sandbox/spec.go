@@ -8,15 +8,20 @@ import (
 )
 
 const (
-	labelApp     = "app"
-	labelJobID   = "sandbox.job_id"
-	labelAttempt = "sandbox.attempt"
+	labelApp      = "app"
+	labelJobID    = "sandbox.job_id"
+	labelAttempt  = "sandbox.attempt"
+	labelDeadline = "sandbox.deadline"
 
 	appName     = "sandbox-runner"
 	sandboxUser = "65534:65534"
 
 	tmpfsMount = "/tmp"
 	tmpfsOpts  = "rw,noexec,nosuid,size=64m"
+
+	// deadlineGrace lets Worker.Run time out and clean up the container before
+	// the host-side reaper treats it as orphaned.
+	deadlineGrace = 30 * time.Second
 )
 
 // Spec is one job attempt to execute in a sandboxed container.
@@ -33,14 +38,25 @@ type Spec struct {
 	Attempt   int
 }
 
+// effectiveTimeout is the wall-clock bound Run enforces for spec. A non-positive
+// Timeout falls back to the API's maximum so no container can run unbounded.
+func effectiveTimeout(spec Spec) time.Duration {
+	if spec.Timeout <= 0 {
+		return maxRunTimeout
+	}
+	return spec.Timeout
+}
+
 // config builds the container configuration and host configuration for spec
-// under the named Docker runtime. It is pure so the isolation contract can be
-// asserted without a Docker daemon. Every control in docs/spec.md §9 is set
-// here, including the three labels Sweep lists by.
-func config(spec Spec, runtime string) (container.Config, container.HostConfig) {
+// under the named Docker runtime at creation time now. It is pure so the
+// isolation contract can be asserted without a Docker daemon. Every control in
+// docs/spec.md §9 is set here, including the labels Sweep and the deadline
+// reaper rely on.
+func config(spec Spec, runtime string, now time.Time) (container.Config, container.HostConfig) {
 	initProcess := true
 	pidsLimit := int64(spec.PIDsLimit)
 	memoryBytes := int64(spec.MemoryMB) * (1 << 20)
+	deadline := now.Add(effectiveTimeout(spec) + deadlineGrace).Unix()
 
 	cfg := container.Config{
 		Image:        spec.Image,
@@ -54,9 +70,10 @@ func config(spec Spec, runtime string) (container.Config, container.HostConfig) 
 		StdinOnce:    true,
 		Tty:          false,
 		Labels: map[string]string{
-			labelApp:     appName,
-			labelJobID:   spec.JobID,
-			labelAttempt: strconv.Itoa(spec.Attempt),
+			labelApp:      appName,
+			labelJobID:    spec.JobID,
+			labelAttempt:  strconv.Itoa(spec.Attempt),
+			labelDeadline: strconv.FormatInt(deadline, 10),
 		},
 	}
 

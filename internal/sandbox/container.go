@@ -9,11 +9,13 @@ import (
 	"github.com/moby/moby/client"
 )
 
-// ContainerRef identifies a sandbox container by its labels.
+// ContainerRef identifies a sandbox container by its labels. Deadline is the
+// raw sandbox.deadline label (empty when the container has none).
 type ContainerRef struct {
-	ID      string
-	JobID   string
-	Attempt int
+	ID       string
+	JobID    string
+	Attempt  int
+	Deadline string
 }
 
 // containerLister is the subset of the Docker API Sweep needs.
@@ -94,9 +96,10 @@ func (d dockerContainers) ListContainers(ctx context.Context) ([]ContainerRef, e
 		// container is still listed with Attempt -1 so the keep predicate
 		// rejects it and the sweep removes it.
 		refs = append(refs, ContainerRef{
-			ID:      item.ID,
-			JobID:   item.Labels[labelJobID],
-			Attempt: attempt,
+			ID:       item.ID,
+			JobID:    item.Labels[labelJobID],
+			Attempt:  attempt,
+			Deadline: item.Labels[labelDeadline],
 		})
 	}
 	return refs, nil

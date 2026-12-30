@@ -166,7 +166,11 @@ deploy_file "$ARM2_HOST" /opt/sandbox/bin/worker "$PAR_WORKER" "$HASH_WORKER"
 deploy_file "$API_HOST" /opt/sandbox/bin/api "$PAR_API" "$HASH_API"
 
 install_unit "$ARM1_HOST" sandbox-worker.service
+install_unit "$ARM1_HOST" sandbox-reaper.service
+install_unit "$ARM1_HOST" sandbox-reaper.timer
 install_unit "$ARM2_HOST" sandbox-worker.service
+install_unit "$ARM2_HOST" sandbox-reaper.service
+install_unit "$ARM2_HOST" sandbox-reaper.timer
 install_unit "$API_HOST" sandbox-api.service
 
 harden_env "$ARM1_HOST"
@@ -178,8 +182,8 @@ preflight_runsc "$ARM1_HOST"
 preflight_runsc "$ARM2_HOST"
 
 echo "==> restart services"
-remote "$ARM1_HOST" "sudo systemctl daemon-reload && sudo systemctl enable sandbox-worker && sudo systemctl restart sandbox-worker"
-remote "$ARM2_HOST" "sudo systemctl daemon-reload && sudo systemctl enable sandbox-worker && sudo systemctl restart sandbox-worker"
+remote "$ARM1_HOST" "sudo systemctl daemon-reload && sudo systemctl enable sandbox-worker && sudo systemctl restart sandbox-worker && sudo systemctl enable --now sandbox-reaper.timer"
+remote "$ARM2_HOST" "sudo systemctl daemon-reload && sudo systemctl enable sandbox-worker && sudo systemctl restart sandbox-worker && sudo systemctl enable --now sandbox-reaper.timer"
 remote "$API_HOST" "sudo systemctl daemon-reload && sudo systemctl enable sandbox-api && sudo systemctl restart sandbox-api"
 
 echo "deploy complete"

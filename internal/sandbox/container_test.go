@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/containerd/errdefs"
 )
@@ -142,7 +143,7 @@ func TestDockerListContainersMalformedAttemptLabel(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			body := `[` +
 				`{"Id":"ctr-bad","Labels":` + tt.labels + `},` +
-				`{"Id":"ctr-good","Labels":{"app":"sandbox-runner","sandbox.job_id":"job-good","sandbox.attempt":"2"}}` +
+				`{"Id":"ctr-good","Labels":{"app":"sandbox-runner","sandbox.job_id":"job-good","sandbox.attempt":"2","sandbox.deadline":"1700000035"}}` +
 				`]`
 			var deleted []string
 			cli := newTestDockerClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +166,7 @@ func TestDockerListContainersMalformedAttemptLabel(t *testing.T) {
 			}
 			wantRefs := []ContainerRef{
 				tt.wantRef,
-				{ID: "ctr-good", JobID: "job-good", Attempt: 2},
+				{ID: "ctr-good", JobID: "job-good", Attempt: 2, Deadline: "1700000035"},
 			}
 			if !reflect.DeepEqual(refs, wantRefs) {
 				t.Fatalf("ListContainers() = %+v, want %+v", refs, wantRefs)
@@ -182,5 +183,83 @@ func TestDockerListContainersMalformedAttemptLabel(t *testing.T) {
 				t.Fatalf("deleted containers = %v, want [ctr-bad]", deleted)
 			}
 		})
+	}
+}
+
+// TestDeadlineExpired covers the reaper predicate: only a parseable positive
+// epoch at or before now is expired.
+func TestDeadlineExpired(t *testing.T) {
+	now := time.Unix(1_700_000_100, 0)
+	tests := []struct {
+		name     string
+		deadline string
+		want     bool
+	}{
+		{name: "before deadline", deadline: "1700000130", want: false},
+		{name: "at deadline", deadline: "1700000100", want: true},
+		{name: "after deadline", deadline: "1700000099", want: true},
+		{name: "missing label", deadline: "", want: false},
+		{name: "non-numeric label", deadline: "not-a-number", want: false},
+		{name: "zero epoch", deadline: "0", want: false},
+		{name: "negative epoch", deadline: "-1", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ref := ContainerRef{ID: "ctr-1", JobID: "job-1", Attempt: 1, Deadline: tt.deadline}
+			if got := deadlineExpired(ref, now); got != tt.want {
+				t.Fatalf("deadlineExpired(%q, now) = %v, want %v", tt.deadline, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestReapExpiredLoop asserts the reaper removes expired containers, ignores
+// live and unlabeled containers, and treats NotFound on remove as success.
+func TestReapExpiredLoop(t *testing.T) {
+	now := time.Unix(1_700_000_100, 0)
+	fake := &fakeContainers{
+		refs: []ContainerRef{
+			{ID: "ctr-expired", JobID: "job-a", Attempt: 1, Deadline: "1700000099"},
+			{ID: "ctr-live", JobID: "job-b", Attempt: 1, Deadline: "1700000130"},
+			{ID: "ctr-missing-label", JobID: "job-c", Attempt: 1},
+			{ID: "ctr-invalid-label", JobID: "job-d", Attempt: 1, Deadline: "soon"},
+			{ID: "ctr-gone", JobID: "job-e", Attempt: 1, Deadline: "1700000000"},
+		},
+		removeErrs: map[string]error{
+			"ctr-gone": fmt.Errorf("remove container: %w", errdefs.ErrNotFound),
+		},
+	}
+
+	removed, err := reapExpired(context.Background(), fake, now)
+	if err != nil {
+		t.Fatalf("reapExpired: %v", err)
+	}
+	wantRemoved := []string{"ctr-expired"}
+	if !reflect.DeepEqual(fake.removed, wantRemoved) {
+		t.Fatalf("removed = %v, want %v", fake.removed, wantRemoved)
+	}
+	if removed != 2 {
+		t.Fatalf("reapExpired count = %d, want 2", removed)
+	}
+}
+
+// TestReapExpiredRemoveErrorStops guards against a Docker failure aborting
+// silently: a non-NotFound remove error is returned.
+func TestReapExpiredRemoveErrorStops(t *testing.T) {
+	now := time.Unix(1_700_000_100, 0)
+	removeErr := errors.New("docker unavailable")
+	fake := &fakeContainers{
+		refs: []ContainerRef{
+			{ID: "ctr-expired", JobID: "job-a", Attempt: 1, Deadline: "1700000099"},
+		},
+		removeErrs: map[string]error{"ctr-expired": removeErr},
+	}
+
+	removed, err := reapExpired(context.Background(), fake, now)
+	if !errors.Is(err, removeErr) {
+		t.Fatalf("reapExpired error = %v, want wrap of %v", err, removeErr)
+	}
+	if removed != 0 {
+		t.Fatalf("reapExpired count = %d, want 0", removed)
 	}
 }

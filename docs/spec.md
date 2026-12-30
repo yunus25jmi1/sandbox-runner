@@ -154,8 +154,9 @@ Reclaim (every 20s, safe to run from every worker):
 
 Stale containers:
 
-- Every container is labeled `app=sandbox-runner`, `sandbox.job_id=<id>`, and
-  `sandbox.attempt=<n>`.
+- Every container is labeled `app=sandbox-runner`, `sandbox.job_id=<id>`,
+  `sandbox.attempt=<n>`, and `sandbox.deadline=<unix epoch>` (creation + effective
+  timeout + 30 s grace).
 - A `queued` job owns no container: it has no worker and no lease, and any container
   labeled with its `job_id` is an orphan. Terminal jobs likewise own no container.
 - The startup and periodic sweep removes every container whose job is missing, terminal,
@@ -167,6 +168,11 @@ Stale containers:
 - Before running a reclaimed job, the claiming worker's claim-path sweep removes
   containers for the same `job_id` with a different attempt. This prevents an orphaned
   container from a SIGKILLed worker from running forever.
+- The host-side deadline reaper closes the dead-worker case. Each worker VM runs
+  `worker reap` from `sandbox-reaper.timer` every 30 s, independent of the worker
+  process. It lists `app=sandbox-runner` containers on the local Docker daemon only and
+  force-removes any whose `sandbox.deadline` is at or before now. Containers with a
+  missing or invalid deadline label are ignored; Docker NotFound on remove is success.
 
 At-least-once: a job may execute twice if a worker loses its lease while the container keeps
 running. Idempotency applies to submission, not execution.

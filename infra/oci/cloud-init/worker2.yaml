@@ -92,6 +92,40 @@ write_files:
       [Install]
       WantedBy=multi-user.target
 
+  - path: /etc/systemd/system/sandbox-reaper.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=sandbox-runner deadline reaper
+      After=docker.service
+      Requires=docker.service
+
+      [Service]
+      Type=oneshot
+      User=sandbox
+      Group=sandbox
+      ExecStart=/opt/sandbox/bin/worker reap
+      NoNewPrivileges=yes
+      ProtectSystem=strict
+      ProtectHome=yes
+
+  - path: /etc/systemd/system/sandbox-reaper.timer
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=sandbox-runner deadline reaper timer
+
+      [Timer]
+      OnBootSec=30s
+      OnUnitActiveSec=30s
+      AccuracySec=5s
+      Unit=sandbox-reaper.service
+
+      [Install]
+      WantedBy=timers.target
+
 runcmd:
   - install -d -m 0755 /etc/apt/keyrings
   - bash -c 'curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /etc/apt/keyrings/pgdg.gpg'
@@ -105,3 +139,4 @@ runcmd:
   - /usr/local/bin/sandbox-setup-runsc
   - systemctl daemon-reload
   - systemctl enable sandbox-worker
+  - systemctl enable --now sandbox-reaper.timer
