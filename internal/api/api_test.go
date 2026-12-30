@@ -502,6 +502,21 @@ func TestSubmitValidation(t *testing.T) {
 			wantField: "body",
 		},
 		{
+			name:      "image tag with space",
+			body:      `{"image":"alpine:bad tag@sha256:` + strings.Repeat("a", 64) + `"}`,
+			wantField: "image",
+		},
+		{
+			name:      "image tag with at sign",
+			body:      `{"image":"alpine:bad@tag@sha256:` + strings.Repeat("a", 64) + `"}`,
+			wantField: "image",
+		},
+		{
+			name:      "image tag with NUL",
+			body:      `{"image":"alpine:bad\u0000tag@sha256:` + strings.Repeat("a", 64) + `"}`,
+			wantField: "image",
+		},
+		{
 			name:        "missing idempotency key",
 			skipIdemKey: true,
 			body:        jobBody(imageAlpine),
@@ -868,6 +883,7 @@ func TestImageAllowlist(t *testing.T) {
 		}{
 			{name: "root repo", image: imageAlpine, wantCode: http.StatusCreated},
 			{name: "child repo", image: imageGit, wantCode: http.StatusCreated},
+			{name: "tagged digest", image: "alpine:3.19@sha256:" + strings.Repeat("d", 64), wantCode: http.StatusCreated},
 			{name: "sibling with hyphen", image: imageEvil, wantCode: http.StatusUnprocessableEntity},
 			{name: "sibling prefix", image: "alpinex@sha256:" + strings.Repeat("d", 64), wantCode: http.StatusUnprocessableEntity},
 			{name: "parent segment", image: "alpine/../evil@sha256:" + strings.Repeat("d", 64), wantCode: http.StatusUnprocessableEntity},
@@ -917,6 +933,20 @@ func TestHealthz(t *testing.T) {
 	}
 	if body.Status != "ok" {
 		t.Errorf("status = %q, want ok", body.Status)
+	}
+}
+
+func TestUnknownFieldIssueDoesNotEchoPayload(t *testing.T) {
+	f := newFixture(t)
+	longField := strings.Repeat("x", 4096)
+	body := fmt.Sprintf(`{"image":%q,%q:1}`, imageAlpine, longField)
+
+	rec := f.submit(t, "unknown-field-echo", body)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422; body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), longField) {
+		t.Errorf("error response echoed the unknown field name")
 	}
 }
 

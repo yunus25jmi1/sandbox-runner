@@ -38,6 +38,10 @@ var (
 	digestRE        = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	repoComponentRE = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
 	registryRE      = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]+)?$`)
+	// tagRE matches the Docker tag grammar. The tag is part of the stored
+	// image_ref, so it must not carry whitespace, '@', or NUL bytes that the
+	// jobs_image_digest check rejects.
+	tagRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 )
 
 // optionalInt distinguishes an omitted field from an explicit JSON null or
@@ -301,7 +305,7 @@ func decodeIssue(err error) string {
 		return "body has the wrong type"
 	}
 	if strings.Contains(err.Error(), "unknown field") {
-		return err.Error()
+		return "body contains an unknown field"
 	}
 	return "malformed JSON"
 }
@@ -545,12 +549,17 @@ func validRepo(repo string) bool {
 }
 
 // repoWithoutTag drops a trailing :tag, if any. A colon in a non-final path
-// segment is a registry port and is kept.
+// segment is a registry port and is kept. The tag itself must match the Docker
+// tag grammar, so a malformed tag is rejected here before it can reach the
+// jobs_image_digest check as a 500.
 func repoWithoutTag(repo string) (string, bool) {
 	lastSlash := strings.LastIndexByte(repo, '/')
 	colon := strings.LastIndexByte(repo, ':')
 	if colon > lastSlash {
 		if colon == len(repo)-1 {
+			return "", false
+		}
+		if !tagRE.MatchString(repo[colon+1:]) {
 			return "", false
 		}
 		return repo[:colon], true
