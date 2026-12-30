@@ -26,6 +26,7 @@ ARM2_HOST="${ARM2_HOST:-arm2}"
 : "${S3_ENDPOINT:?S3_ENDPOINT is required}"
 : "${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}"
 : "${S3_SECRET_KEY:?S3_SECRET_KEY is required}"
+export S3_ACCESS_KEY S3_SECRET_KEY
 
 for f in api-linux-amd64 worker-linux-arm64 migrate-linux-arm64 SHA256SUMS; do
   if [[ ! -f "$DIST/$f" ]]; then
@@ -52,8 +53,8 @@ sha_for() {
 
 tf_run() {
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-    -e AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" \
-    -e AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
+    -e AWS_ACCESS_KEY_ID \
+    -e AWS_SECRET_ACCESS_KEY \
     -v "$REPO_ROOT/infra/oci:/work" -w /work "$TF_IMAGE" "$@"
 }
 
