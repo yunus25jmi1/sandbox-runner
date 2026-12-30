@@ -28,6 +28,12 @@ variable "compartment_ocid" {
   type        = string
 }
 
+variable "availability_domain" {
+  description = "Availability domain for all three VMs. Empty uses the tenancy's first AD; set another AD in tfvars when A1.Flex returns out of host capacity."
+  type        = string
+  default     = ""
+}
+
 variable "ssh_public_key" {
   description = "SSH public key for the sandbox user on the private VMs."
   type        = string
@@ -57,9 +63,14 @@ variable "cert_key_pem" {
 }
 
 variable "db_password" {
-  description = "Password for the sandbox PostgreSQL role."
+  description = "Password for the sandbox PostgreSQL role. URL-safe characters only (A-Z, a-z, 0-9, '.', '_', '~', '-'), because it is embedded in DATABASE_URL."
   type        = string
   sensitive   = true
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._~-]+$", var.db_password))
+    error_message = "db_password must contain only URL-safe characters (A-Z, a-z, 0-9, '.', '_', '~', '-') because it is embedded in DATABASE_URL; generate one with: openssl rand -hex 24."
+  }
 }
 
 variable "api_key_hash" {

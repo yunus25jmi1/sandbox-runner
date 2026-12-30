@@ -3,6 +3,7 @@ dist/
 bin/
 *.tfstate*
 .terraform/
+*.pem
 backend.hcl
 terraform.tfvars
 *.par
