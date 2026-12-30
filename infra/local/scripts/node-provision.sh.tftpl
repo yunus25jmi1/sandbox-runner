@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SUDO_PASSWORD="$(cat)"
-rm -f /tmp/sandbox-tf-sudo
+STAGE_DIR="$HOME/.sandbox-tf"
 
 sudo_run() { printf '%s\n' "$SUDO_PASSWORD" | sudo -S -p '' "$@"; }
 sudo_install() { printf '%s\n' "$SUDO_PASSWORD" | sudo -S -p '' install "$@"; }
@@ -37,11 +37,11 @@ rm -f "/tmp/sandbox-tf-bin/${name}"
 rm -rf /tmp/sandbox-tf-bin
 
 ENV_CHANGED=0
-if ! sudo_run cat "$ENV_FILE" 2>/dev/null | cmp -s - /tmp/sandbox-tf-env; then
-  sudo_install -m 0600 -o root -g root /tmp/sandbox-tf-env "$ENV_FILE"
+if ! sudo_run cat "$ENV_FILE" 2>/dev/null | cmp -s - "$STAGE_DIR/env"; then
+  sudo_install -m 0600 -o root -g root "$STAGE_DIR/env" "$ENV_FILE"
   ENV_CHANGED=1
 fi
-rm -f /tmp/sandbox-tf-env
+rm -f "$STAGE_DIR/env"
 
 UNIT_CHANGED=0
 write_unit() {

@@ -62,6 +62,7 @@ locals {
     "node-1" = {
       host     = var.node_1_host
       user     = var.node_1_user
+      host_key = var.node_1_host_key
       binaries = ["api", "migrate", "worker"]
       services = local.node_1_services
       env      = local.node_1_env
@@ -69,6 +70,7 @@ locals {
     "node-2" = {
       host     = var.node_2_host
       user     = var.node_2_user
+      host_key = var.node_2_host_key
       binaries = ["worker"]
       services = local.node_2_services
       env      = local.node_2_env
@@ -95,6 +97,7 @@ resource "terraform_data" "postgres" {
     host        = var.node_1_host
     user        = var.node_1_user
     private_key = file(local.ssh_key_path)
+    host_key    = var.node_1_host_key
     timeout     = "30s"
   }
 
@@ -111,8 +114,8 @@ resource "terraform_data" "postgres" {
   provisioner "remote-exec" {
     inline = [
       "set -e",
+      "trap 'rm -f /tmp/sandbox-tf-postgres.sh' EXIT",
       "bash /tmp/sandbox-tf-postgres.sh",
-      "rm -f /tmp/sandbox-tf-postgres.sh",
     ]
   }
 }
@@ -148,7 +151,18 @@ resource "terraform_data" "node" {
     host        = each.value.host
     user        = each.value.user
     private_key = file(local.ssh_key_path)
+    host_key    = each.value.host_key
     timeout     = "30s"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "umask 077",
+      "mkdir -p \"$HOME/.sandbox-tf\"",
+      "chmod 700 \"$HOME/.sandbox-tf\"",
+      "rm -f \"$HOME/.sandbox-tf/sudo\" \"$HOME/.sandbox-tf/env\" /tmp/sandbox-tf-sudo /tmp/sandbox-tf-env",
+    ]
   }
 
   provisioner "local-exec" {
@@ -188,15 +202,16 @@ resource "terraform_data" "node" {
 
   provisioner "file" {
     content     = each.value.env
-    destination = "/tmp/sandbox-tf-env"
+    destination = "~/.sandbox-tf/env"
   }
 
   provisioner "remote-exec" {
     inline = [
       "set -e",
-      "chmod 600 /tmp/sandbox-tf-sudo",
-      "bash /tmp/sandbox-tf-node.sh < /tmp/sandbox-tf-sudo",
-      "rm -f /tmp/sandbox-tf-sudo /tmp/sandbox-tf-env /tmp/sandbox-tf-node.sh",
+      "STAGE=\"$HOME/.sandbox-tf\"",
+      "trap 'rm -f \"$STAGE/sudo\" \"$STAGE/env\" /tmp/sandbox-tf-node.sh' EXIT",
+      "chmod 600 \"$STAGE/sudo\"",
+      "bash /tmp/sandbox-tf-node.sh < \"$STAGE/sudo\"",
     ]
   }
 }
@@ -222,7 +237,18 @@ resource "terraform_data" "migrate_seed" {
     host        = var.node_1_host
     user        = var.node_1_user
     private_key = file(local.ssh_key_path)
+    host_key    = var.node_1_host_key
     timeout     = "30s"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "umask 077",
+      "mkdir -p \"$HOME/.sandbox-tf\"",
+      "chmod 700 \"$HOME/.sandbox-tf\"",
+      "rm -f \"$HOME/.sandbox-tf/migrate.sh\" /tmp/sandbox-tf-migrate.sh",
+    ]
   }
 
   provisioner "file" {
@@ -234,14 +260,15 @@ resource "terraform_data" "migrate_seed" {
       tenant_name    = var.operator_tenant_name
       container_name = var.postgres_container
     })
-    destination = "/tmp/sandbox-tf-migrate.sh"
+    destination = "~/.sandbox-tf/migrate.sh"
   }
 
   provisioner "remote-exec" {
     inline = [
       "set -e",
-      "bash /tmp/sandbox-tf-migrate.sh",
-      "rm -f /tmp/sandbox-tf-migrate.sh",
+      "STAGE=\"$HOME/.sandbox-tf\"",
+      "trap 'rm -f \"$STAGE/migrate.sh\"' EXIT",
+      "bash \"$STAGE/migrate.sh\"",
     ]
   }
 }

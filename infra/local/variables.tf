@@ -16,6 +16,16 @@ variable "node_1_host" {
   default     = "192.168.1.16"
 }
 
+variable "node_1_host_key" {
+  description = "Expected SSH host public key for node-1 in known_hosts format (for example the 'ssh-ed25519 AAAA...' fields from `ssh-keyscan -t ed25519 <host>`). Used to verify the host and reject MITM connections."
+  type        = string
+
+  validation {
+    condition     = can(regex("^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+", trimspace(var.node_1_host_key)))
+    error_message = "node_1_host_key must be a public host key in known_hosts format starting with ssh-ed25519, ssh-rsa, or ecdsa-sha2-*."
+  }
+}
+
 variable "node_1_user" {
   description = "SSH user for node-1."
   type        = string
@@ -26,6 +36,16 @@ variable "node_2_host" {
   description = "SSH host/IP of node-2 (worker only)."
   type        = string
   default     = "192.168.1.18"
+}
+
+variable "node_2_host_key" {
+  description = "Expected SSH host public key for node-2 in known_hosts format (for example the 'ssh-ed25519 AAAA...' fields from `ssh-keyscan -t ed25519 <host>`). Used to verify the host and reject MITM connections."
+  type        = string
+
+  validation {
+    condition     = can(regex("^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+", trimspace(var.node_2_host_key)))
+    error_message = "node_2_host_key must be a public host key in known_hosts format starting with ssh-ed25519, ssh-rsa, or ecdsa-sha2-*."
+  }
 }
 
 variable "node_2_user" {

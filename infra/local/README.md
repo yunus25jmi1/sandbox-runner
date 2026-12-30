@@ -30,6 +30,15 @@ and local/remote provisioners, so no external Terraform providers are downloaded
 
 - Key-based SSH to both hosts as the configured user, with sudo access (password
   supplied as a sensitive variable).
+- The expected SSH host public key of each node, set via `node_1_host_key` and
+  `node_2_host_key`. Terraform verifies each node against these keys, rejecting
+  MITM hosts. Obtain them from the nodes themselves (then compare against a trusted
+  fingerprint):
+
+  ```bash
+  ssh-keyscan -t ed25519 192.168.1.16 | awk '{print $2, $3}'
+  ssh-keyscan -t ed25519 192.168.1.18 | awk '{print $2, $3}'
+  ```
 - Host bootstrap (`docker`, `runsc`, pinned alpine image) is outside this module; run
   `scripts/setup-local-host.sh` on a clean node first.
 
@@ -83,6 +92,14 @@ does not restart healthy services.
 - `terraform.tfvars`, `.terraform/`, and plan files are gitignored. Never commit the
   sudo password, API key, or a tfvars file.
 - Keep the state file private; treat it like any other operational state.
+- Secret-bearing provisioning files (the node env with `DATABASE_URL`, the sudo
+  password, and the migration script) are staged in `~/.sandbox-tf` on the target
+  with mode 0700 and removed on both success and failure paths. Nothing secret is
+  staged in `/tmp`.
+- Note: the local-exec `ssh`/`scp` helpers that upload binaries and the sudo
+  password still use `StrictHostKeyChecking=accept-new` (trust-on-first-use); the
+  Terraform SSH connection itself verifies against `node_1_host_key` /
+  `node_2_host_key`.
 
 ## Known caveats
 
