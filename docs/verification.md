@@ -1705,3 +1705,33 @@ Observed (all exit 0):
 
 Not exercised: no OCI VM was booted, so the systemd timer's 30 s cadence was verified
 by unit-file inspection and template render only.
+
+## Host setup script — two-laptop local test
+
+Date: 2026-12-30. Scope: `scripts/setup-local-host.sh`.
+
+Adds an idempotent host bootstrap for Ubuntu Server 24.04 / Debian on x86_64 or
+aarch64: installs `docker.io` via apt, enables and starts docker, adds the sudo
+invoking user to the docker group, installs the pinned gVisor runsc 20260817.0
+with sha512 verification via `runsc install`, restarts docker, asserts `runsc` in
+`docker info --format '{{json .Runtimes}}'`, pre-pulls the pinned multi-arch
+alpine digest and prints next steps. It re-execs itself with sudo when not root
+and never prints secrets.
+
+Verify commands:
+
+```bash
+bash -n scripts/setup-local-host.sh
+docker run --rm -v "$PWD:/mnt:ro" koalaman/shellcheck:v0.10.0 /mnt/scripts/setup-local-host.sh
+```
+
+Observed (both exit 0, no output):
+
+- `bash -n: clean (exit 0)` — syntax accepted.
+- `shellcheck: clean (exit 0)` — no findings at v0.10.0.
+
+Not exercised: the script was not run on a Linux host — this workspace is
+macOS, so apt, systemd, `runsc install`, and the docker group changes were not
+executed live. They mirror the cloud-init `sandbox-setup-runsc` block in
+`infra/oci/cloud-init/worker2.yaml`; run the script on each laptop and check the
+printed runtime and docker version before starting workers.
