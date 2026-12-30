@@ -1956,9 +1956,13 @@ get_job_duration...............: p(50)=8.3ms     p(99)=66.81ms
 queue_to_marked_running........: p(50)=45.69s    p(90)=1m33s p(95)=1m41s p(99)=1m45s max=1m46s
 ```
 
-DB outcome for the jobs submitted by this run (created 12:54:42–13:04:46Z):
-155 rows — 144 `succeeded`, 7 `failed/timed_out`, 4 `failed/sandbox_error`;
-claim split `node1-worker` 58, `node2-worker` 97.
+DB outcome for the query window (created 12:54:42–13:04:46Z): 155 rows — 144
+`succeeded`, 7 `failed/timed_out`, 4 `failed/sandbox_error` (sums to 155);
+claim split `node1-worker` 58, `node2-worker` 97 (also sums to 155). k6
+executed 154 iterations, so the window captured one adjacent boundary job from
+nearby cluster activity in addition to this run's 154 jobs; that single row is
+not separated out in the query, so the run's own row-by-row totals differ from
+these aggregates by that one boundary row.
 
 Comparison with the pre-bridge SAND-30 run (157/1000 iterations, 8 rps, two
 2-core hosts): the bottleneck is worker job throughput (~0.63 completed
