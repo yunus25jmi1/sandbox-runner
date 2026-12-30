@@ -3,7 +3,7 @@
 # Idempotent: re-running replaces the container (no persistent state is lost).
 set -euo pipefail
 
-IMAGE="${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2}"
+IMAGE="${NODE_EXPORTER_IMAGE:-prom/node-exporter:v1.8.2@sha256:4032c6d5bfd752342c3e631c2f1de93ba6b86c41db6b167b9a35372c139e7706}"
 CONTAINER="${NODE_EXPORTER_CONTAINER:-monitoring-node-exporter}"
 LISTEN_ADDR="${NODE_EXPORTER_LISTEN_ADDR:-127.0.0.1:9100}"
 

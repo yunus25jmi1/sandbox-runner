@@ -15,9 +15,7 @@ trap cleanup EXIT
 printf '%s %s\n' "$HOST" "$HOST_KEY" > "$KH"
 
 umask 077
-cat > "$TMPDIR/env" <<'SANDBOX_TF_ENV'
-${env}
-SANDBOX_TF_ENV
+printf '%s\n' "$NODE_ENV" > "$TMPDIR/env"
 printf '%s' "$SUDO_PASSWORD" > "$TMPDIR/sudo"
 
 tar -C "$TMPDIR" -cf - env sudo | ssh -i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KH" -o IdentitiesOnly=yes "$TARGET" 'set -e; umask 077; STAGE="$HOME/.sandbox-tf"; mkdir -p "$STAGE"; chmod 700 "$STAGE"; trap "rm -f \"$STAGE/env\" \"$STAGE/sudo\" /tmp/sandbox-tf-node.sh" EXIT; tar -xf - -C "$STAGE"; chmod 600 "$STAGE/env" "$STAGE/sudo"; bash /tmp/sandbox-tf-node.sh < "$STAGE/sudo"'

@@ -52,9 +52,14 @@ PEM is visible inside the container (the host path is not mounted).
 cp infra/oci/backend.hcl.example infra/oci/backend.hcl
 cp infra/oci/terraform.tfvars.example infra/oci/terraform.tfvars
 $EDITOR infra/oci/backend.hcl infra/oci/terraform.tfvars
-export AWS_ACCESS_KEY_ID=<app_customer_secret_key_id>
-export AWS_SECRET_ACCESS_KEY=<app_customer_secret_key>
+export AWS_ACCESS_KEY_ID=<operator_state_key_id>
+export AWS_SECRET_ACCESS_KEY=<operator_state_secret>
 ```
+
+The bootstrap policy scopes the app key (`app_customer_secret_key_id` / `app_customer_secret_key`)
+to `sandbox-logs` only, so it cannot read or write `sandbox-tfstate`. Use a separate
+operator customer-secret key that has access to the state bucket for the S3 backend,
+and never reuse the app key stored in `/etc/sandbox/env` on the VMs.
 
 The Makefile mounts `~/.oci` read-only at `/oci` inside the Terraform
 container, so set `private_key_path = "/oci/oci_api_key.pem"` (or pass a

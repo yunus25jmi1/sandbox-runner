@@ -77,8 +77,13 @@ uses `ON CONFLICT DO NOTHING`).
 ## What it manages
 
 - `terraform_data.postgres`: creates/runs the `sandbox-postgres` container on node-1
-  with the `sandbox-pgdata` named volume and port 5432. If the container already
-  exists it is only started when stopped; the volume is never deleted.
+  with the `sandbox-pgdata` named volume and port 5432 bound to
+  `postgres_bind_address` (loopback `127.0.0.1` by default, so only SSH-forwarded
+  clients reach it). If the container already exists with a different port
+  binding (for example the earlier `-p 5432:5432` 0.0.0.0 mapping), it is
+  recreated with the configured binding on the next apply while the
+  `sandbox-pgdata` volume is kept; otherwise a stopped container is started.
+  The volume is never deleted.
 - `terraform_data.node["node-1"]` / `["node-2"]`: ensures the `sandbox` user, installs
   only changed binaries, writes `/etc/sandbox/env` only when changed, installs systemd
   units to `/usr/lib/systemd/system` (and removes stale copies from
@@ -111,7 +116,9 @@ does not restart healthy services.
 
 - **Relay endpoint**: while the Wi-Fi AP isolates clients, node-2's `DATABASE_URL`
   points at the Mac SSH relay (`192.168.1.19:15432`). It is a variable, not hardcoded;
-  switch it to node-1's LAN address once client isolation is disabled.
+  switch it to node-1's LAN address once client isolation is disabled, and set
+  `postgres_bind_address` to node-1's LAN IP at the same time (the loopback default
+  only accepts the SSH relay).
 - **Existing drop-ins**: files under `/etc/systemd/system/*.service.d/` (for example
   node-1's `sandbox-worker.service.d/concurrency.conf` with `WORKER_CONCURRENCY=4`)
   are not managed or removed.

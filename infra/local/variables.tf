@@ -113,6 +113,11 @@ variable "postgres_container" {
   description = "Name of the PostgreSQL container on node-1."
   type        = string
   default     = "sandbox-postgres"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9_.-]*$", var.postgres_container))
+    error_message = "postgres_container must be a valid Docker container name (letters, digits, '_', '.' and '-')."
+  }
 }
 
 variable "postgres_image" {
@@ -131,6 +136,17 @@ variable "postgres_host_port" {
   description = "Host port published for PostgreSQL on node-1."
   type        = number
   default     = 5432
+}
+
+variable "postgres_bind_address" {
+  description = "IPv4 address on node-1 that publishes PostgreSQL's port. Keep the loopback default so only SSH-forwarded clients reach it; set node-1's LAN IP only when node-2 connects over the LAN directly."
+  type        = string
+  default     = "127.0.0.1"
+
+  validation {
+    condition     = can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}$", var.postgres_bind_address))
+    error_message = "postgres_bind_address must be an IPv4 address such as 127.0.0.1."
+  }
 }
 
 variable "binary_dir" {
@@ -173,6 +189,11 @@ variable "operator_tenant_name" {
   description = "Tenant name seeded with the operator API key."
   type        = string
   default     = "operator"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9_-]*$", var.operator_tenant_name))
+    error_message = "operator_tenant_name must contain only letters, digits, '_' and '-' (and not start with a symbol)."
+  }
 }
 
 variable "seed_operator_api_key_sha256" {

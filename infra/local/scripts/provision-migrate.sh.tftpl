@@ -14,8 +14,6 @@ trap cleanup EXIT
 printf '%s %s\n' "$HOST" "$HOST_KEY" > "$KH"
 
 umask 077
-cat > "$SCRIPT" <<'SANDBOX_TF_MIGRATE_EOF'
-${script}
-SANDBOX_TF_MIGRATE_EOF
+printf '%s\n' "$MIGRATE_SCRIPT" > "$SCRIPT"
 
 ssh -i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KH" -o IdentitiesOnly=yes "$TARGET" 'set -e; rm -f "$HOME/.sandbox-tf/migrate.sh" /tmp/sandbox-tf-migrate.sh; bash -s' < "$SCRIPT"
