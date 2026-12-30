@@ -102,6 +102,12 @@ curl -L -H 'Authorization: Bearer dev-key-change-me' "http://localhost:8080/v1/j
 The API can be exercised without a worker; jobs simply stay `queued` and `/logs` returns
 `409`. Without `runsc` the worker refuses to start — that is intentional.
 
+On the self-hosted two-node cluster, throughput is bounded by container lifecycle CPU
+under gVisor: the recorded `WORKER_CONCURRENCY` 1/2/4/8 sweep saturates at 4 per node
+(~0.68 jobs/s pooled on two 2-core non-KVM hosts), and the 1,000-iteration 8 rps k6 run
+completed 154 iterations with `http_req_failed` 0. See
+[`docs/verification.md`](docs/verification.md) for the recorded numbers.
+
 ## Development
 
 ```bash

@@ -205,6 +205,16 @@ Record `iterations=1000`, `http_req_failed=0`, POST p50/p99, GET p50/p99, and
 `queue_to_marked_running` p50/p99 in `docs/verification.md`. If queue latency bottlenecks
 the target, raise `WORKER_CONCURRENCY` and record before/after numbers.
 
+Recorded result on the two 2-core non-KVM hosts (see `docs/verification.md`): with
+`WORKER_CONCURRENCY=4` on both nodes this exact 8 rps target completed **154 / 1000
+iterations** (0.63 jobs/s, 847 dropped) with `http_req_failed` 0, POST p50 239.36 ms /
+p99 648.25 ms, GET p50 8.3 ms / p99 66.81 ms, and `queue_to_marked_running` p50 45.69 s /
+p99 1m45s — the cluster is CPU-bound on gVisor container lifecycle, not queueing. The
+`WORKER_CONCURRENCY` 1/2/4/8 sweep put the knee at **4 per node** (8 slots cluster-wide,
+~0.68 jobs/s pooled; higher concurrency only stretches create/start/wait), so keep
+`WORKER_CONCURRENCY=4` and lower `RATE` for a passing run on this hardware instead of
+rerunning 8 rps blindly; reaching 8 jobs/s needs more cores.
+
 ## 8. Collect the evidence
 
 For the M3-T6/M3-T7 record, capture on both nodes:

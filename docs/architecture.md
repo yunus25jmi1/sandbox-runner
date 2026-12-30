@@ -57,8 +57,9 @@ that container in the same Colima context.
 
 Even the single-worker case sustains roughly 5,400 claims/second and 8 workers reach
 ~17,600 claims/second on a local laptop-class Postgres. That is orders of magnitude
-above the request rates the k6 script drives (8 rps default, 5 rps in the local smoke),
-so a broker's higher claim ceiling would not move the system's limiting factor.
+above the request rates the k6 script drives (8 rps default, 5 rps in the local smoke)
+and above the ~0.68 jobs/s the two-node cluster actually completes (§4), so a broker's
+higher claim ceiling would not move the system's limiting factor.
 
 ## 2. At-least-once execution and idempotency
 
@@ -126,41 +127,63 @@ process reaches the containers on that VM, and the host kernel still performs cg
 accounting, scheduling, and process teardown. Firecracker and Kata were rejected because
 both require KVM, which the OCI VM shapes do not expose. M3-T5b validated the
 fail-closed startup locally (the macOS/Colima daemon has no `runsc`, and the tagged
-integration worker names `runc` explicitly); the `runsc` job path is recorded on the
-self-hosted two-node run in `docs/verification.md` (container inspect evidence and OOM
-under `runsc`); the optional OCI ARM cloud run has not happened.
+integration worker names `runc` explicitly); the `runsc` job path — cross-node failover,
+container inspect evidence, OOM under `runsc`, the k6 benchmark, and the concurrency
+sweep — is recorded on the self-hosted two-node run in `docs/verification.md` under
+`runsc` systrap (the hosts have no `/dev/kvm`). KVM-backed `runsc` has not been measured,
+and the optional OCI ARM cloud run has not happened.
 
 ## 4. Measured numbers
 
-**The 1,000-iteration k6 benchmark has not been run on the two-node cluster.** The
-self-hosted two-node run recorded in `docs/verification.md` covers cross-node failover,
-`runsc` container evidence, and OOM under `runsc`, but not the benchmark. The optional OCI
-cloud path has not been applied (no OCI credentials and no apply approval), so there are
-**no OCI throughput numbers and no 10 Mbps load-balancer results**; none are claimed here.
-
-The only end-to-end HTTP measurements recorded in `docs/verification.md` are the local
-M3-T6 smoke: `ITERATIONS=10`, `RATE=5`, `POLL_TIMEOUT_MS=30000` from the pinned
-`grafana/k6:0.54.0` container. Conditions: macOS/Colima host; `cmd/api` on
-`127.0.0.1:18080` with `RATE_LIMIT_RPS=10`, `RATE_LIMIT_BURST=20`,
-`ALLOWED_IMAGE_PREFIXES=alpine`, S3 disabled; `cmd/worker` with `WORKER_CONCURRENCY=4`
-(4 worker slots), `WORKER_POLL_INTERVAL=200ms`, attached to the Colima Docker socket;
-the compose Postgres 17 with both migrations applied; the dev tenant seeded via
-`db/seed_dev.sql`; `alpine:3.20` pre-pulled by digest; k6 reaching the API through
-`host.docker.internal`.
+**Self-hosted two-node k6 benchmark (`docs/verification.md`, section "M3-T6/M3-T7 —
+self-hosted 2-node cluster").** Two local x86_64 hosts (2 cores per node, no `/dev/kvm`,
+gVisor `runsc` in systrap mode), `WORKER_CONCURRENCY=4` on both nodes (8 slots total),
+1,000 iterations at 8 rps against node-1's API. The run completed **154 / 1000
+iterations** (`count==1000` threshold failed, 847 dropped) at **0.63 jobs/s** with
+`http_req_failed` 0/131,938 = 0.00%; the DB window shows 144 `succeeded`, 7
+`failed/timed_out`, 4 `failed/sandbox_error`, claimed 97 by `node2-worker` and 58 by
+`node1-worker`.
 
 | Metric | Observed |
 | --- | --- |
-| Run shape | 10 iterations (threshold `count==10` passed), checks 246/246 = 100.00%, `http_req_failed` 0/226 = 0.00%; POST `201`, GET `200`, every job reached `succeeded` |
-| POST `/v1/jobs` (`post_jobs_duration`) | p(50) = 18.77 ms, p(99) = 159.34 ms |
-| GET `/v1/jobs/{id}` (`get_job_duration`) | p(50) = 11.73 ms, p(99) = 149.88 ms |
-| `queue_to_marked_running` | p(50) = 1.24 s, p(99) = 1.99 s |
+| Run shape | 154 / 1000 iterations (0.630652/s), 847 dropped, exit 99; checks 99.92% (132,045 / 132,149) |
+| POST `/v1/jobs` (`post_jobs_duration`) | p(50) = 239.36 ms, p(99) = 648.25 ms |
+| GET `/v1/jobs/{id}` (`get_job_duration`) | p(50) = 8.3 ms, p(99) = 66.81 ms |
+| `queue_to_marked_running` | p(50) = 45.69 s, p(99) = 1m45s (max 1m46s) |
+
+**`WORKER_CONCURRENCY` sweep (`docs/verification.md`, section "Worker concurrency sweep —
+WORKER_CONCURRENCY 1/2/4/8 with per-stage timings").** 20-job bursts per round, two
+rounds per concurrency on the same two 2-core nodes:
+
+| WORKER_CONCURRENCY (node / cluster slots) | pooled jobs/s | queue→running p50 (ms) | sandbox_run p50 (ms) |
+| --- | --- | --- | --- |
+| 1 / 2 | 0.444 | 18965 | 3393 |
+| 2 / 4 | 0.607 | 14080 | 5607 |
+| 4 / 8 | 0.680 | 9083 | 10200 |
+| 8 / 16 | 0.653 | 786 | 18516 |
+
+Throughput saturates at the knee of 4 per node (8 slots cluster-wide) at **~0.68 jobs/s
+pooled**, matching the 0.63 jobs/s saturated k6 run. The worker is CPU-bound in
+container lifecycle work: at concurrency 1 a trivial `sh -c true` job costs 3.4 s
+(`image_inspect` 77 ms, `create` 1092 ms, `start` 921 ms, `wait` 902 ms, `remove`
+213 ms p50), and past the knee extra slots only stretch `create`/`start`/`wait`
+(create p50 3.1 → 4.3 s, start 2.6 → 6.5 s, wait 2.6 → 4.9 s at c=8). Recommendation:
+keep `WORKER_CONCURRENCY=4` per node; see §5 item 3 and item 7.
 
 `queue_to_marked_running` is `started_at - created_at`, where `started_at` is the
 `MarkRunning` timestamp: it measures queue wait plus claim and `MarkRunning` overhead,
-**not** container create/start (which happen after `MarkRunning`). The 10-iteration
-smoke is functional evidence that the bench artifact works, not a production capacity
-measurement; the M4-T0 claim numbers in §1 are the other real measurement in the repo,
-and they are also local (macOS/Colima host against Postgres 17, see §1).
+**not** container create/start (which happen after `MarkRunning`).
+
+**Still unmeasured.** The optional OCI cloud path has not been applied (no OCI
+credentials and no apply approval), so there are **no OCI throughput numbers, no
+10 Mbps load-balancer results, and no cross-VM ARM failover numbers**; none are claimed
+here. S3 log-upload latency was not measured (S3 disabled on the self-hosted nodes) and
+neither was KVM-backed `runsc`. The earlier local 10-iteration M3-T6 smoke
+(`ITERATIONS=10`, `RATE=5`, `WORKER_CONCURRENCY=4` on macOS/Colima: POST p50 18.77 ms /
+p99 159.34 ms, GET p50 11.73 ms / p99 149.88 ms, `queue_to_marked_running` p50 1.24 s /
+p99 1.99 s) remains functional evidence that the bench artifact works, not a capacity
+number; the M4-T0 claim numbers in §1 are also local (macOS/Colima host against Postgres
+17).
 
 ## 5. 10x bottlenecks, ranked
 
@@ -186,11 +209,14 @@ Each entry names the first metric that would expose it and the cheapest fix.
 3. **Docker create/start latency, including gVisor startup.** Every attempt pays image
    inspect (no pull), `ContainerCreate`, attach, start, wait, inspect, and remove;
    `runsc` adds startup cost over `runc`, and a missing image fails the attempt. First
-   metric: `sandbox_job_duration_seconds` p99 for short jobs minus process runtime, and
-   the gap between `queue_to_marked_running` and `sandbox_job_duration_seconds`; Docker
-   call timings. Cheapest fix: ensure images are pre-pulled on each worker VM by the
-   deploy scripts, and overlap create/start waits by raising `WORKER_CONCURRENCY` only
-   after recording before/after numbers (the plan's rule for M3-T6).
+   metric: `sandbox_job_duration_seconds` p99 for short jobs minus process runtime,
+   `sandbox_job_stage_duration_seconds{stage}` p99 for `create`/`start`/`wait`, and the
+   gap between `queue_to_marked_running` and `sandbox_job_duration_seconds`; Docker
+   call timings. The sweep in §4 shows this is the actual ceiling on the 2-core non-KVM
+   hosts: throughput saturates at `WORKER_CONCURRENCY=4` (~0.68 jobs/s pooled) and extra
+   concurrency only lengthens `create`/`start`/`wait`. Cheapest fix: ensure images are
+   pre-pulled on each worker VM by the deploy scripts (already done), keep concurrency
+   at the measured knee, and add cores rather than slots to raise throughput.
 4. **Log upload bandwidth.** The worker uploads up to 4 MiB per job to S3-compatible
    storage before `CompleteJob`, while the heartbeat must keep the lease alive. First
    metric: `sandbox_job_duration_seconds` p99 on chatty jobs, `PutLog` latency, and
@@ -213,12 +239,17 @@ Each entry names the first metric that would expose it and the cheapest fix.
    queue with stale `lease_expires_at` and flat `sandbox_leases_reclaimed_total`.
    Cheapest fix: schedule periodic `pg_dump` backups to Object Storage and document
    the manual recovery path; a standby is out of scope for Always Free v1.
-7. **One worker per ARM node.** Cloud-init sets `WORKER_CONCURRENCY=1` on both worker
-   VMs, so two slots exist in total; one running attempt blocks further claims on that
-   node, and ARM-1 also shares its CPU with Postgres. First metric: queued job count /
-   `queue_to_marked_running` p99 growing while `sandbox_jobs_claimed_total` stays flat
-   and workers repeatedly claim zero jobs. Cheapest fix: raise `WORKER_CONCURRENCY` per
-   the plan (only with recorded before/after benchmark numbers in M3-T6).
+7. **Per-node CPU for container lifecycle.** The default `WORKER_CONCURRENCY=1` gives
+   one slot per worker; the recorded sweep (§4) puts the knee at 4 per node (8 slots
+   cluster-wide), where pooled throughput saturates at ~0.68 jobs/s on two 2-core hosts
+   (0.444 → 0.607 → 0.680 → 0.653 jobs/s for 1/2/4/8 per node) because `create`,
+   `start`, and `wait` under gVisor systrap dominate and scale with CPU contention.
+   First metric: queued job count / `queue_to_marked_running` p99 growing while
+   `sandbox_jobs_claimed_total` stays flat, and `sandbox_job_stage_duration_seconds`
+   `create`/`start`/`wait` p99 rising with concurrency. Cheapest fix: set
+   `WORKER_CONCURRENCY=4` per node on 2-core hosts and stop there; raising it further
+   buys no throughput, and reaching 8 jobs/s needs more worker CPU (cores/ARM workers,
+   which remain unmeasured).
 
 ## 6. Reaping and heartbeats
 
