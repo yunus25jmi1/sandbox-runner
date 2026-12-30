@@ -5,6 +5,12 @@ measurements that back them. Behavior is specified in [`docs/spec.md`](spec.md);
 raw evidence lives in [`docs/verification.md`](verification.md). Every number in this
 file comes from that verification log.
 
+**Deployment target.** The cluster is two self-hosted nodes: node-1 runs PostgreSQL 17,
+the API, and a worker; node-2 runs a second worker pointed at node-1's PostgreSQL over the
+LAN. The OCI Terraform in `infra/oci` is an optional/legacy deployment path and is not on
+the critical path; clean-host steps are in
+[`docs/self-hosted-runbook.md`](self-hosted-runbook.md).
+
 ## 1. Queue choice: PostgreSQL `FOR UPDATE SKIP LOCKED`
 
 Postgres is both the source of truth and the queue. A worker claims jobs with a single
@@ -120,16 +126,17 @@ process reaches the containers on that VM, and the host kernel still performs cg
 accounting, scheduling, and process teardown. Firecracker and Kata were rejected because
 both require KVM, which the OCI VM shapes do not expose. M3-T5b validated the
 fail-closed startup locally (the macOS/Colima daemon has no `runsc`, and the tagged
-integration worker names `runc` explicitly); the `runsc` job path itself is still to be
-exercised on the ARM VMs in the cloud M3-T6 run, which has not happened.
+integration worker names `runc` explicitly); the `runsc` job path is recorded on the
+self-hosted two-node run in `docs/verification.md` (container inspect evidence and OOM
+under `runsc`); the optional OCI ARM cloud run has not happened.
 
 ## 4. Measured numbers
 
-**The OCI cloud M3-T6 run has not happened.** The Terraform apply, real ARM-1/ARM-2
-execution, cross-VM failover, gVisor `runsc` job path, and the 1,000-iteration ~8 rps k6
-benchmark require OCI credentials and explicit apply approval that were not available.
-There are therefore **no OCI throughput numbers and no 10 Mbps load-balancer results**;
-none are claimed here.
+**The 1,000-iteration k6 benchmark has not been run on the two-node cluster.** The
+self-hosted two-node run recorded in `docs/verification.md` covers cross-node failover,
+`runsc` container evidence, and OOM under `runsc`, but not the benchmark. The optional OCI
+cloud path has not been applied (no OCI credentials and no apply approval), so there are
+**no OCI throughput numbers and no 10 Mbps load-balancer results**; none are claimed here.
 
 The only end-to-end HTTP measurements recorded in `docs/verification.md` are the local
 M3-T6 smoke: `ITERATIONS=10`, `RATE=5`, `POLL_TIMEOUT_MS=30000` from the pinned
@@ -159,7 +166,7 @@ and they are also local (macOS/Colima host against Postgres 17, see §1).
 
 Each entry names the first metric that would expose it and the cheapest fix.
 
-1. **Single Postgres writer.** ARM-1 runs the only PostgreSQL 17 primary (and a worker),
+1. **Single Postgres writer.** node-1 runs the only PostgreSQL 17 primary (and a worker),
    so every submit, claim, heartbeat, `MarkRunning`, completion, and reclaim is a write
    to one database; there is no replica. First metric:
    `sandbox_http_request_duration_seconds{route="/v1/jobs"}` p99 rising alongside

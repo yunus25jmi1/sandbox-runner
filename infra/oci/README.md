@@ -1,4 +1,8 @@
-# OCI Always Free infrastructure (M3)
+# OCI Always Free infrastructure (optional/legacy)
+
+> Since revision 5 (2026-12-30) the deployment target is a self-hosted 2-node cluster
+> ([`docs/self-hosted-runbook.md`](../../docs/self-hosted-runbook.md)); this Terraform is
+> an optional/legacy path and is not part of the M3-T6/M3-T7 critical path.
 
 Terraform for the sandbox-runner topology: one AMD API VM, two ARM workers
 (ARM-1 also runs PostgreSQL 17), a 10 Mbps flexible load balancer, and OCI
