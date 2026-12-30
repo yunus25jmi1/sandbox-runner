@@ -21,7 +21,7 @@ variable "node_1_host_key" {
   type        = string
 
   validation {
-    condition     = can(regex("^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+", trimspace(var.node_1_host_key)))
+    condition     = can(regex("^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+$", trimspace(var.node_1_host_key)))
     error_message = "node_1_host_key must be a public host key in known_hosts format starting with ssh-ed25519, ssh-rsa, or ecdsa-sha2-*."
   }
 }
@@ -43,7 +43,7 @@ variable "node_2_host_key" {
   type        = string
 
   validation {
-    condition     = can(regex("^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+", trimspace(var.node_2_host_key)))
+    condition     = can(regex("^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+$", trimspace(var.node_2_host_key)))
     error_message = "node_2_host_key must be a public host key in known_hosts format starting with ssh-ed25519, ssh-rsa, or ecdsa-sha2-*."
   }
 }

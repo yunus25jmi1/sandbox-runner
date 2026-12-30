@@ -98,14 +98,14 @@ does not restart healthy services.
 - `terraform.tfvars`, `.terraform/`, and plan files are gitignored. Never commit the
   sudo password, API key, or a tfvars file.
 - Keep the state file private; treat it like any other operational state.
-- Secret-bearing provisioning files (the node env with `DATABASE_URL`, the sudo
-  password, and the migration script) are staged in `~/.sandbox-tf` on the target
-  with mode 0700 and removed on both success and failure paths. Nothing secret is
-  staged in `/tmp`.
-- Note: the local-exec `ssh`/`scp` helpers that upload binaries and the sudo
-  password still use `StrictHostKeyChecking=accept-new` (trust-on-first-use); the
-  Terraform SSH connection itself verifies against `node_1_host_key` /
-  `node_2_host_key`.
+- The node env (with `DATABASE_URL`) and sudo password are streamed over pinned SSH
+  into `~/.sandbox-tf` (mode 0700, files 0600) and removed by a remote `trap` on
+  both success and failure; the migration script is piped directly to `bash -s` on
+  node-1. Nothing secret is staged in `/tmp`.
+- Every SSH/SCP call, including the local-exec helpers that upload binaries, node
+  provisioning, and migration, uses a temporary known_hosts file populated with
+  `node_1_host_key` / `node_2_host_key` and `StrictHostKeyChecking=yes`. There is
+  no trust-on-first-use `accept-new` path.
 
 ## Known caveats
 

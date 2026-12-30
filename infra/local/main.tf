@@ -86,6 +86,7 @@ resource "terraform_data" "postgres" {
   triggers_replace = [
     var.node_1_host,
     var.node_1_user,
+    var.node_1_host_key,
     var.postgres_container,
     var.postgres_image,
     var.postgres_volume,
@@ -126,6 +127,7 @@ resource "terraform_data" "node" {
   triggers_replace = [
     each.value.host,
     each.value.user,
+    each.value.host_key,
     sha256(each.value.env),
     sha256(join("\n", [
       for name in each.value.binaries : "${name}:${local.binary_hashes[name]}"
@@ -171,20 +173,9 @@ resource "terraform_data" "node" {
       key_path = local.ssh_key_path
       host     = each.value.host
       user     = each.value.user
+      host_key = each.value.host_key
       binaries = each.value.binaries
       sources  = local.binary_abs
-    })
-  }
-
-  provisioner "local-exec" {
-    interpreter = ["bash", "-c"]
-    environment = {
-      SUDO_PASSWORD = var.sudo_password
-    }
-    command = templatefile("${path.module}/scripts/upload-sudo.sh.tftpl", {
-      key_path = local.ssh_key_path
-      host     = each.value.host
-      user     = each.value.user
     })
   }
 
@@ -200,19 +191,18 @@ resource "terraform_data" "node" {
     destination = "/tmp/sandbox-tf-node.sh"
   }
 
-  provisioner "file" {
-    content     = each.value.env
-    destination = ".sandbox-tf/env"
-  }
-
-  provisioner "remote-exec" {
-    inline = [
-      "set -e",
-      "STAGE=\"$HOME/.sandbox-tf\"",
-      "trap 'rm -f \"$STAGE/sudo\" \"$STAGE/env\" /tmp/sandbox-tf-node.sh' EXIT",
-      "chmod 600 \"$STAGE/sudo\"",
-      "bash /tmp/sandbox-tf-node.sh < \"$STAGE/sudo\"",
-    ]
+  provisioner "local-exec" {
+    interpreter = ["bash", "-c"]
+    environment = {
+      SUDO_PASSWORD = var.sudo_password
+    }
+    command = templatefile("${path.module}/scripts/provision-node.sh.tftpl", {
+      key_path = local.ssh_key_path
+      host     = each.value.host
+      user     = each.value.user
+      host_key = each.value.host_key
+      env      = each.value.env
+    })
   }
 }
 
@@ -220,6 +210,7 @@ resource "terraform_data" "migrate_seed" {
   triggers_replace = [
     var.node_1_host,
     var.node_1_user,
+    var.node_1_host_key,
     sha256(var.node_1_database_url),
     local.binary_hashes["migrate"],
     var.seed_operator_api_key_sha256,
@@ -241,34 +232,21 @@ resource "terraform_data" "migrate_seed" {
     timeout     = "30s"
   }
 
-  provisioner "remote-exec" {
-    inline = [
-      "set -e",
-      "umask 077",
-      "mkdir -p \"$HOME/.sandbox-tf\"",
-      "chmod 700 \"$HOME/.sandbox-tf\"",
-      "rm -f \"$HOME/.sandbox-tf/migrate.sh\" /tmp/sandbox-tf-migrate.sh",
-    ]
-  }
-
-  provisioner "file" {
-    content = templatefile("${path.module}/scripts/migrate-seed.sh.tftpl", {
-      db_url_b64     = base64encode(var.node_1_database_url)
-      binary_dir     = var.binary_dir
-      seed_hash      = var.seed_operator_api_key_sha256
-      seed_hash_b64  = base64encode(var.seed_operator_api_key_sha256)
-      tenant_name    = var.operator_tenant_name
-      container_name = var.postgres_container
+  provisioner "local-exec" {
+    interpreter = ["bash", "-c"]
+    command = templatefile("${path.module}/scripts/provision-migrate.sh.tftpl", {
+      key_path = local.ssh_key_path
+      host     = var.node_1_host
+      user     = var.node_1_user
+      host_key = var.node_1_host_key
+      script = templatefile("${path.module}/scripts/migrate-seed.sh.tftpl", {
+        db_url_b64     = base64encode(var.node_1_database_url)
+        binary_dir     = var.binary_dir
+        seed_hash      = var.seed_operator_api_key_sha256
+        seed_hash_b64  = base64encode(var.seed_operator_api_key_sha256)
+        tenant_name    = var.operator_tenant_name
+        container_name = var.postgres_container
+      })
     })
-    destination = ".sandbox-tf/migrate.sh"
-  }
-
-  provisioner "remote-exec" {
-    inline = [
-      "set -e",
-      "STAGE=\"$HOME/.sandbox-tf\"",
-      "trap 'rm -f \"$STAGE/migrate.sh\"' EXIT",
-      "bash \"$STAGE/migrate.sh\"",
-    ]
   }
 }
