@@ -7,11 +7,7 @@ VOLUME="${volume}"
 HOST_PORT="${host_port}"
 BIND_ADDR="${bind_addr}"
 
-if docker ps -a --format '{{.Names}}' | grep -qx "$CONTAINER"; then
-  if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER")" != "true" ]; then
-    docker start "$CONTAINER" >/dev/null
-  fi
-else
+run_postgres() {
   docker run -d --name "$CONTAINER" --restart unless-stopped \
     -p "$BIND_ADDR:$HOST_PORT:5432" \
     -e POSTGRES_USER=sandbox \
@@ -19,4 +15,17 @@ else
     -e POSTGRES_DB=sandbox \
     -v "$VOLUME:/var/lib/postgresql/data" \
     "$IMAGE" >/dev/null
+}
+
+if docker ps -a --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+  current_bind="$(docker inspect -f '{{with index .HostConfig.PortBindings "5432/tcp"}}{{range .}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}}' "$CONTAINER" 2>/dev/null || true)"
+  if [ "$current_bind" != "$BIND_ADDR:$HOST_PORT" ]; then
+    echo "recreating $CONTAINER to replace port binding $current_bind with $BIND_ADDR:$HOST_PORT (data volume $VOLUME is kept)" >&2
+    docker rm -f "$CONTAINER" >/dev/null
+    run_postgres
+  elif [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER")" != "true" ]; then
+    docker start "$CONTAINER" >/dev/null
+  fi
+else
+  run_postgres
 fi

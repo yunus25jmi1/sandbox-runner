@@ -79,8 +79,11 @@ uses `ON CONFLICT DO NOTHING`).
 - `terraform_data.postgres`: creates/runs the `sandbox-postgres` container on node-1
   with the `sandbox-pgdata` named volume and port 5432 bound to
   `postgres_bind_address` (loopback `127.0.0.1` by default, so only SSH-forwarded
-  clients reach it). If the container already exists it is only started when
-  stopped; the volume is never deleted.
+  clients reach it). If the container already exists with a different port
+  binding (for example the earlier `-p 5432:5432` 0.0.0.0 mapping), it is
+  recreated with the configured binding on the next apply while the
+  `sandbox-pgdata` volume is kept; otherwise a stopped container is started.
+  The volume is never deleted.
 - `terraform_data.node["node-1"]` / `["node-2"]`: ensures the `sandbox` user, installs
   only changed binaries, writes `/etc/sandbox/env` only when changed, installs systemd
   units to `/usr/lib/systemd/system` (and removes stale copies from

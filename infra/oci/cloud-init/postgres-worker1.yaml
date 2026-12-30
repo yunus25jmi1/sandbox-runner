@@ -108,8 +108,9 @@ write_files:
       systemctl enable --now postgresql
       if ! runuser -u postgres -- psql -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_roles WHERE rolname='sandbox'" | grep -q 1; then
         pw="$(cat "$pwfile")"
+        pw_sql="$(printf '%s' "$pw" | sed "s/'/''/g")"
         runuser -u postgres -- psql -v ON_ERROR_STOP=1 <<SQL
-      CREATE ROLE sandbox LOGIN PASSWORD '$pw';
+      CREATE ROLE sandbox LOGIN PASSWORD '$pw_sql';
       SQL
       fi
       runuser -u postgres -- psql -v ON_ERROR_STOP=1 -tAc "SELECT 1 FROM pg_database WHERE datname='sandbox'" | grep -q 1 || \
